@@ -1,43 +1,55 @@
-import { isAgent, isAgentApp, type Activity, type TimeEntry } from '@/shared/types';
+import { isAgent, isAgentApp, type Activity } from '@/shared/types';
 import { DAY, MIN, overlap } from '@/renderer/lib/time';
 
 export const HOUR_PX = 52;
 export const SNAP_MIN = 15;
 export const pxPerMin = HOUR_PX / 60;
 
-export interface EntrySeg {
-  entry: TimeEntry;
+/** Anything with a place in a day column: a time entry, a meeting, a suggestion. `end` null: still running. */
+export interface Timed {
+  start: number;
+  end: number | null;
+}
+
+export interface Seg<T extends Timed> {
+  item: T;
   start: number;
   end: number;
   col: number;
   cols: number;
-  /** The entry continues from the previous day / into the next. */
+  /** It continues from the previous day / into the next. */
   clippedTop: boolean;
   clippedBottom: boolean;
 }
 
-/** Splits entries into one segment per day and lays overlapping segments side by side. */
-export function layoutDay(entries: TimeEntry[], day: number, now: number): EntrySeg[] {
+/** The shortest a tile is drawn; for packing, shorter items count as this long so tiles never cover each other. */
+export const MIN_TILE_MIN = 15;
+
+/**
+ * Splits items into one segment per day and lays overlapping segments side by side: greedy columns inside each
+ * cluster of mutually overlapping segments, every segment in a cluster as wide as the cluster's column count.
+ */
+export function layoutDay<T extends Timed>(items: T[], day: number, now: number): Seg<T>[] {
   const dayEnd = day + DAY;
-  const segs = entries
-    .map((e) => {
-      const end = e.end ?? now;
-      if (overlap(e.start, end, day, dayEnd) <= 0) return null;
+  const reach = (s: Seg<T>) => Math.max(s.end, s.start + MIN_TILE_MIN * MIN);
+  const segs = items
+    .map((it) => {
+      const end = it.end ?? now;
+      if (overlap(it.start, end, day, dayEnd) <= 0) return null;
       return {
-        entry: e,
-        start: Math.max(e.start, day),
+        item: it,
+        start: Math.max(it.start, day),
         end: Math.min(end, dayEnd),
         col: 0,
         cols: 1,
-        clippedTop: e.start < day,
+        clippedTop: it.start < day,
         clippedBottom: end > dayEnd,
-      } as EntrySeg;
+      } as Seg<T>;
     })
-    .filter((s): s is EntrySeg => !!s)
+    .filter((s): s is Seg<T> => !!s)
     .sort((a, b) => a.start - b.start || b.end - a.end);
 
-  // Greedy columns inside clusters of mutually overlapping segments.
-  let cluster: EntrySeg[] = [];
+  let cluster: Seg<T>[] = [];
   let clusterEnd = -Infinity;
   const colEnds: number[] = [];
   const flush = () => {
@@ -53,10 +65,10 @@ export function layoutDay(entries: TimeEntry[], day: number, now: number): Entry
     }
     let c = colEnds.findIndex((end) => end <= s.start);
     if (c < 0) c = colEnds.length;
-    colEnds[c] = s.end;
+    colEnds[c] = reach(s);
     s.col = c;
     cluster.push(s);
-    clusterEnd = Math.max(clusterEnd, s.end);
+    clusterEnd = Math.max(clusterEnd, reach(s));
   }
   flush();
   return segs;

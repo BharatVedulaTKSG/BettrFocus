@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { app, powerMonitor, systemPreferences } from 'electron';
-import { activity, settings } from './db';
+import { activity, settings, SYSTEM_UI } from './db';
 import type { MonitorStatus } from '../shared/types';
+import { helperAvailable, helperCall, onHelperEvent } from './helper';
 
 /**
  * Samples the frontmost app + window every few seconds and writes contiguous runs as activity rows.
@@ -62,12 +63,28 @@ interface Sample {
   url: string;
 }
 
-function sample(tabs: boolean): Promise<(Sample & { ax: boolean }) | null> {
+type Raw = { app: string; bid: string; title: string; url: string; tab: string; ax: boolean };
+
+/** One look at the frontmost window: through the native helper when it runs, else one osascript call. */
+async function sample(tabs: boolean): Promise<(Sample & { ax: boolean }) | null> {
+  if (helperAvailable()) {
+    try {
+      const r = await helperCall<Raw>('sample', { tabs }, 4000);
+      if (!r.app) return null;
+      return { ...describe(r.app, r.bid, r.title, r.url, r.tab), ax: r.ax };
+    } catch {
+      /* helper busy or restarting: this sample uses osascript */
+    }
+  }
+  return sampleOsascript(tabs);
+}
+
+function sampleOsascript(tabs: boolean): Promise<(Sample & { ax: boolean }) | null> {
   return new Promise((resolve) => {
     execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script(tabs)], { timeout: 4000 }, (err, stdout) => {
       if (err) return resolve(null);
       try {
-        const r = JSON.parse(String(stdout).trim()) as { app: string; bid: string; title: string; url: string; tab: string; ax: boolean };
+        const r = JSON.parse(String(stdout).trim()) as Raw;
         if (!r.app) return resolve(null);
         resolve({ ...describe(r.app, r.bid, r.title, r.url, r.tab), ax: r.ax });
       } catch {
@@ -121,6 +138,8 @@ let onChange: () => void = () => undefined;
 
 /** This app, whether packaged ("Focus") or run from source (reported as Electron, named by its window title). */
 export const isSelf = (s: { app: string }) => s.app === app.getName() || s.app === 'Focus';
+/** Permission prompts and system agents in front: a pause, like Focus's own window. */
+const isSystemUi = (s: { app: string }) => SYSTEM_UI.includes(s.app);
 
 const keyOf = (s: Sample) => `${s.app}\u0000${s.detail}\u0000${s.context}`;
 
@@ -151,7 +170,7 @@ async function tick() {
     if (!s) return;
     accessibility = s.ax;
     // Focus never tracks itself: time spent in this window is a break in the stream, like being idle.
-    if (isSelf(s)) return close(Date.now());
+    if (isSelf(s) || isSystemUi(s)) return close(Date.now());
     const at = Date.now();
     const key = keyOf(s);
     if (current && current.key === key && at - current.last <= MAX_BRIDGE_MS) {
@@ -175,11 +194,18 @@ export function startMonitor(changed: () => void) {
   stopMonitor();
   timer = setInterval(() => void tick(), POLL_MS);
   void tick();
+  // An app switch is sampled at once instead of up to five seconds later.
+  offActivated?.();
+  offActivated = onHelperEvent((e) => e === 'activated' && void tick());
   powerMonitor.on('lock-screen', () => close(Date.now()));
   powerMonitor.on('suspend', () => close(Date.now()));
 }
 
+let offActivated: (() => void) | undefined;
+
 export function stopMonitor() {
+  offActivated?.();
+  offActivated = undefined;
   if (timer) clearInterval(timer);
   timer = undefined;
   close(Date.now());

@@ -1,6 +1,7 @@
 @import './shell.css';
 @import './controls.css';
 @import './focus.css';
+@import './smart.css';
 
 /* App globals. All design tokens/components come from Reshaped (imported in main.tsx). */
 html,

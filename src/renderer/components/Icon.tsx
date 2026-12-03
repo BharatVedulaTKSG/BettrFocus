@@ -30,7 +30,12 @@ export type IconName =
   | 'terminal'
   | 'lock'
   | 'exclamationmark.triangle'
-  | 'arrow.clockwise';
+  | 'arrow.clockwise'
+  | 'sparkles'
+  | 'checklist'
+  | 'video'
+  | 'wand.and.stars'
+  | 'xmark';
 
 type Props = Omit<SVGProps<SVGSVGElement>, 'name'> & { name: IconName; size?: number };
 

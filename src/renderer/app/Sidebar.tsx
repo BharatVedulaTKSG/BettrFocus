@@ -5,6 +5,7 @@ import { addDays, startOfWeek } from '@/renderer/lib/time';
 import { hm } from '@/renderer/lib/format';
 import { useNow } from '@/renderer/lib/useNow';
 import { Icon, type IconName } from '@/renderer/components/Icon';
+import { useTodayCount } from '@/renderer/lib/smart';
 
 export type Section = 'calendar' | 'activity' | 'reports' | 'projects' | 'project' | 'settings';
 
@@ -34,6 +35,7 @@ export function Sidebar({
   const projects = useProjects();
   const running = useRunning();
   const active = (projects.data ?? []).filter((p) => !p.archived);
+  const suggestionCount = useTodayCount(now);
   const totals = new Map<string, number>();
   for (const e of week.data ?? []) totals.set(e.projectId ?? '', (totals.get(e.projectId ?? '') ?? 0) + entryMs(e, from, Infinity, now));
 
@@ -56,6 +58,11 @@ export function Sidebar({
             <Icon name={n.icon} />
             <span>{n.label}</span>
             {n.id === 'calendar' && running.data && <span className="fo-live-dot" aria-label="Timer running" />}
+            {n.id === 'calendar' && suggestionCount > 0 && (
+              <span className="fo-nav-count" aria-label={`${suggestionCount} suggestions to approve`} title="Suggestions to approve today">
+                {suggestionCount}
+              </span>
+            )}
           </button>
         ))}
       </div>

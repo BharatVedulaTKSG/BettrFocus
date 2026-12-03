@@ -15,11 +15,22 @@ const config: ForgeConfig = {
     name: 'Focus',
     // App icon (.icns is added by the packager). Source artwork: assets/Icon-iOS-Default-1024@2x.png, padded to the macOS grid.
     icon: './assets/icon',
-    // The menu-bar icon is loaded from disk at runtime (src/main/tray.ts).
+    // The menu-bar icon and focus-helper are loaded from disk at runtime (src/main/tray.ts, src/main/helper.ts).
     extraResource: ['./assets'],
+    // macOS asks for these on behalf of Focus when focus-helper (its child process) reads the calendar or a browser tab.
+    extendInfo: {
+      NSCalendarsFullAccessUsageDescription: 'Focus shows your meetings next to your time entries and lets you log them in one click.',
+      NSCalendarsUsageDescription: 'Focus shows your meetings next to your time entries and lets you log them in one click.',
+      NSAppleEventsUsageDescription: 'Focus reads the address and title of the browser tab in front.',
+    },
   },
   rebuildConfig: {},
   hooks: {
+    // The native helper (Swift): window sampling, Calendar and the on-device model. Built fresh for every package.
+    generateAssets: async () => {
+      if (process.platform !== 'darwin') return;
+      execFileSync('npm', ['run', '--silent', 'helper'], { cwd: __dirname, stdio: 'inherit' });
+    },
     // The Vite plugin bundles JS only and leaves native modules out of the package (better-sqlite3 is `external`).
     // Compile better-sqlite3 for this Electron (a fresh `npm install` builds it for Node), then copy it and its
     // runtime dependencies into the app.

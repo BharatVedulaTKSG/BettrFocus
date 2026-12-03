@@ -18,7 +18,7 @@ const NONE = '__none';
 
 function csv(entries: TimeEntry[], byId: Map<string, Project>) {
   const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
-  const rows = [['Date', 'Start', 'End', 'Hours', 'Project', 'Client', 'Description', 'Billable', 'Rate', 'Currency', 'Amount']];
+  const rows = [['Date', 'Start', 'End', 'Hours', 'Project', 'Client', 'Description', 'Billable', 'Rate', 'Currency', 'Amount', 'Notes']];
   for (const e of entries) {
     const p = e.projectId ? byId.get(e.projectId) : undefined;
     const end = e.end ?? Date.now();
@@ -35,6 +35,7 @@ function csv(entries: TimeEntry[], byId: Map<string, Project>) {
       p ? String(p.rate) : '',
       p?.currency ?? '',
       earned(e, p).toFixed(2),
+      e.notes ?? '',
     ]);
   }
   return rows.map((r) => r.map(q).join(',')).join('\n');

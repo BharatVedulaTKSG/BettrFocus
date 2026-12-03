@@ -1,7 +1,10 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import { Channels, type ChangeScope, type TimerStartInput } from '../shared/ipc';
-import type { EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, Settings } from '../shared/types';
-import { activity, entries, projects, settings } from './db';
+import type { EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, RuleInput, Settings } from '../shared/types';
+import { activity, entries, projects, reviewSkipped, rules, settings } from './db';
+import { calendarEvents, calendarList, calendarStatus, requestCalendar } from './calendar';
+import { aiStatus, describeRange, suggestRange } from './describe';
+import { hideQuick, setQuickShortcut, showMain } from './windows';
 import { monitorStatus, requestAccessibility, startMonitor, stopMonitor } from './monitor';
 import { claudeLastScan, scanClaude } from './claudeSessions';
 import { scanCodex } from './codexSessions';
@@ -67,9 +70,51 @@ export function registerHandlers(onTimerChange: () => void) {
   h(Channels.monitorStatus, () => ({ ...monitorStatus(), claudeLastScan: claudeLastScan() }));
   h(Channels.monitorRequestAccess, () => requestAccessibility());
 
+  h(Channels.ruleList, () => rules.list());
+  h(Channels.ruleCreate, (i: RuleInput) => {
+    const r = rules.create(i);
+    broadcast('rules');
+    return r;
+  });
+  h(Channels.ruleRemove, (id: string) => {
+    rules.remove(id);
+    broadcast('rules');
+  });
+
+  h(Channels.calendarStatus, () => calendarStatus());
+  h(Channels.calendarRequest, async () => {
+    const s = await requestCalendar();
+    if (s === 'granted') {
+      settings.save({ calendarEnabled: true });
+      broadcast('calendar');
+    }
+    return s;
+  });
+  h(Channels.calendarList, () => calendarList());
+  h(Channels.calendarEvents, (r: Range) => calendarEvents(r));
+
+  h(Channels.aiStatus, () => aiStatus());
+  h(Channels.aiDescribe, (r: Range) => describeRange(r));
+  h(Channels.aiSuggest, (r: Range) => suggestRange(r));
+
+  h(Channels.reviewSkipped, () => reviewSkipped.list());
+  h(Channels.reviewSkip, (keys: string[]) => {
+    reviewSkipped.add(keys);
+    broadcast('review');
+  });
+
+  h(Channels.quickHide, () => hideQuick());
+  h(Channels.quickOpenMain, (section?: string) => {
+    hideQuick();
+    showMain(section);
+  });
+
   h(Channels.settingsGet, () => settings.get());
   h(Channels.settingsSave, (p: Partial<Settings>) => {
     const before = settings.get();
+    // A taken or malformed shortcut is refused before anything is saved.
+    if (p.quickAddShortcut !== undefined && p.quickAddShortcut !== before.quickAddShortcut && !setQuickShortcut(p.quickAddShortcut))
+      throw new Error('That shortcut is taken by another app or isn’t valid. Try another.');
     const next = settings.save(p);
     if (before.monitorEnabled !== next.monitorEnabled) {
       if (next.monitorEnabled) startMonitor(() => broadcast('activity'));
@@ -77,6 +122,7 @@ export function registerHandlers(onTimerChange: () => void) {
     }
     if ((!before.claudeSessions || !before.onboarded) && next.claudeSessions && next.onboarded) void scanClaude().then((c) => c && broadcast('activity'));
     if ((!before.codexSessions || !before.onboarded) && next.codexSessions && next.onboarded) void scanCodex().then((c) => c && broadcast('activity'));
+    if (before.calendarEnabled !== next.calendarEnabled || before.calendarIds.join() !== next.calendarIds.join()) broadcast('calendar');
     return next;
   });
 }

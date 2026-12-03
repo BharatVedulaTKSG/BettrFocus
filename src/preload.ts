@@ -39,6 +39,40 @@ const api: FocusApi = {
     get: call(Channels.settingsGet),
     save: call(Channels.settingsSave),
   },
+  rules: {
+    list: call(Channels.ruleList),
+    create: call(Channels.ruleCreate),
+    remove: call(Channels.ruleRemove),
+  },
+  calendar: {
+    status: call(Channels.calendarStatus),
+    request: call(Channels.calendarRequest),
+    list: call(Channels.calendarList),
+    events: call(Channels.calendarEvents),
+  },
+  ai: {
+    status: call(Channels.aiStatus),
+    describe: call(Channels.aiDescribe),
+    suggest: call(Channels.aiSuggest),
+  },
+  review: {
+    skipped: call(Channels.reviewSkipped),
+    skip: call(Channels.reviewSkip),
+  },
+  quick: {
+    hide: call(Channels.quickHide),
+    openMain: call(Channels.quickOpenMain),
+    onShow: (cb) => {
+      const l = () => cb();
+      ipcRenderer.on(Channels.quickShow, l);
+      return () => ipcRenderer.removeListener(Channels.quickShow, l);
+    },
+  },
+  onNavigate: (cb) => {
+    const l = (_e: unknown, section: string) => cb(section);
+    ipcRenderer.on(Channels.navigate, l);
+    return () => ipcRenderer.removeListener(Channels.navigate, l);
+  },
   onChanged: (cb) => {
     const l = (_e: unknown, scope: ChangeScope) => cb(scope);
     ipcRenderer.on(Channels.changed, l);

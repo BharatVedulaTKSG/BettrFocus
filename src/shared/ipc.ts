@@ -1,5 +1,13 @@
 import type {
   Activity,
+  AiStatus,
+  CalendarAccess,
+  CalendarEvent,
+  CalendarInfo,
+  DescribeResult,
+  SuggestResult,
+  ProjectRule,
+  RuleInput,
   EntryInput,
   EntryPatch,
   MonitorStatus,
@@ -30,11 +38,29 @@ export const Channels = {
   monitorRequestAccess: 'monitor:request-access',
   settingsGet: 'settings:get',
   settingsSave: 'settings:save',
+  ruleList: 'rule:list',
+  ruleCreate: 'rule:create',
+  ruleRemove: 'rule:remove',
+  calendarStatus: 'calendar:status',
+  calendarRequest: 'calendar:request',
+  calendarList: 'calendar:list',
+  calendarEvents: 'calendar:events',
+  aiStatus: 'ai:status',
+  aiDescribe: 'ai:describe',
+  aiSuggest: 'ai:suggest',
+  reviewSkipped: 'review:skipped',
+  reviewSkip: 'review:skip',
+  quickHide: 'quick:hide',
+  quickOpenMain: 'quick:open-main',
   /** main → renderer: entries / activity changed outside the renderer (tray, monitor). */
   changed: 'data:changed',
+  /** main → renderer: open a screen (a notification or the menu bar asked for it). */
+  navigate: 'app:navigate',
+  /** main → quick-add window: it was just shown; reset and focus. */
+  quickShow: 'quick:show',
 } as const;
 
-export type ChangeScope = 'entries' | 'activity' | 'projects';
+export type ChangeScope = 'entries' | 'activity' | 'projects' | 'rules' | 'calendar' | 'review';
 
 export interface TimerStartInput {
   projectId: string | null;
@@ -76,5 +102,34 @@ export interface FocusApi {
     get: () => Promise<Settings>;
     save: (patch: Partial<Settings>) => Promise<Settings>;
   };
+  rules: {
+    list: () => Promise<ProjectRule[]>;
+    /** One rule per type and pattern: an existing one moves to the new project. */
+    create: (input: RuleInput) => Promise<ProjectRule>;
+    remove: (id: string) => Promise<void>;
+  };
+  calendar: {
+    status: () => Promise<CalendarAccess>;
+    request: () => Promise<CalendarAccess>;
+    list: () => Promise<CalendarInfo[]>;
+    events: (range: Range) => Promise<CalendarEvent[]>;
+  };
+  ai: {
+    status: () => Promise<AiStatus>;
+    /** A description for what happened in a stretch of time. */
+    describe: (range: Range) => Promise<DescribeResult>;
+    /** Description and project for a stretch of time: rules first, then what you logged before during the same work. */
+    suggest: (range: Range) => Promise<SuggestResult>;
+  };
+  review: {
+    skipped: () => Promise<string[]>;
+    skip: (keys: string[]) => Promise<void>;
+  };
+  quick: {
+    hide: () => Promise<void>;
+    openMain: (section?: string) => Promise<void>;
+    onShow: (cb: () => void) => () => void;
+  };
   onChanged: (cb: (scope: ChangeScope) => void) => () => void;
+  onNavigate: (cb: (section: string) => void) => () => void;
 }

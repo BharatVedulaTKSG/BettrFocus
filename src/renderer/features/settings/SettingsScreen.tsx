@@ -3,6 +3,7 @@ import { api, isNative, useMonitorStatus, useSaveSettings, useSettings } from '@
 import { LoButton } from '@/renderer/components/LoButton';
 import { LoSelect } from '@/renderer/components/LoSelect';
 import { useQueryClient } from '@tanstack/react-query';
+import { SmartSettings } from './SmartSettings';
 
 const CURRENCIES = ['PLN', 'EUR', 'USD', 'GBP', 'CHF', 'SEK', 'NOK', 'DKK', 'CZK'];
 
@@ -131,6 +132,8 @@ export function SettingsScreen() {
             </div>
           </div>
         </div>
+
+        <SmartSettings s={s} />
 
         <h2 className="lo-h2 fo-section-title">Data</h2>
         <div className="lo-card fo-settings">

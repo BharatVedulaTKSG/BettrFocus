@@ -1,6 +1,7 @@
 import path from 'node:path';
-import { app, BrowserWindow, Menu, nativeImage, Tray } from 'electron';
+import { app, Menu, nativeImage, Tray } from 'electron';
 import { entries, projects } from './db';
+import { quickShortcut, showMain, showQuick } from './windows';
 import { startTimer, stopTimer } from './ipc';
 
 /** Menu-bar timer: shows the running entry's elapsed time; start/stop without opening the window. */
@@ -39,16 +40,10 @@ export function refreshTray() {
             ]
           : []),
       { type: 'separator' },
-      {
-        label: 'Open Focus',
-        click: () => {
-          const w = BrowserWindow.getAllWindows()[0];
-          if (w) {
-            w.show();
-            w.focus();
-          } else app.emit('activate');
-        },
-      },
+      { label: 'Quick add entry…', accelerator: quickShortcut() || undefined, click: () => showQuick() },
+      { label: 'Review today’s suggestions…', click: () => showMain('calendar') },
+      { type: 'separator' },
+      { label: 'Open Focus', click: () => showMain() },
       { label: 'Quit', role: 'quit' },
     ]),
   );

@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { TimeEntry } from '@/shared/types';
+import type { CalendarEvent, TimeEntry } from '@/shared/types';
+import { attribute, projectForEvent, ruleCandidates, spanMs, subtract } from '@/shared/attribution';
+import { EventPopover } from './EventPopover';
 import { LoButton } from '@/renderer/components/LoButton';
-import { api, useActivity, useEntries, useMonitorStatus, useProjects, useSettings } from '@/renderer/lib/api';
+import { api, useActivity, useEntries, useEvents, useMonitorStatus, useProjects, useRules, useSettings } from '@/renderer/lib/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { Icon } from '@/renderer/components/Icon';
 import { addDays, isoWeek, startOfWeek } from '@/renderer/lib/time';
@@ -10,7 +12,9 @@ import { earningsByCurrency, entryMs, unionMs } from '@/renderer/lib/stats';
 import { Segmented } from '@/renderer/components/Segmented';
 import { useNow } from '@/renderer/lib/useNow';
 import { TimerBar } from './TimerBar';
-import { WeekGrid, type CalendarMode } from './WeekGrid';
+import { WeekGrid, type CalendarMode, type Suggestion } from './WeekGrid';
+import { unloggedEvents, useSuggestions } from '@/renderer/lib/smart';
+import { useEntryMutations } from '@/renderer/lib/api';
 import { EntryEditor, type Draft } from './EntryEditor';
 import { ActivityPopover } from './ActivityPopover';
 import { usePresence } from '@/renderer/lib/usePresence';
@@ -39,6 +43,32 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
   const entriesQ = useEntries(range);
   const entries = entriesQ.data ?? [];
   const activity = useActivity(range, showActivity).data ?? [];
+  // Suggestions need the activity even in the Time view.
+  const allActivity = useActivity(range).data ?? [];
+  const rules = useRules().data ?? [];
+  const events = useEvents(range, !!settings?.calendarEnabled).data ?? [];
+  const suggestions = useSuggestions(range, now);
+  const m = useEntryMutations();
+  const [acceptingAll, setAcceptingAll] = useState(false);
+
+  /** ✓ on a suggestion: log it as shown, or stretch the entry it continues. */
+  async function accept(b: Suggestion) {
+    const near = b.extendsEntryId ? entries.find((e) => e.id === b.extendsEntryId) : undefined;
+    if (near && near.end !== null) {
+      await m.update.mutateAsync({ id: near.id, patch: { start: Math.min(near.start, b.start), end: Math.max(near.end, b.end) } });
+      return;
+    }
+    const p = b.projectId ? byId.get(b.projectId) : undefined;
+    await m.create.mutateAsync({
+      projectId: b.projectId,
+      description: b.description,
+      start: b.start,
+      end: b.end,
+      billable: p?.billableByDefault ?? false,
+      source: b.kind === 'meeting' ? 'calendar' : 'activity',
+    });
+  }
+  const reject = (b: Suggestion) => void api.review.skip([b.key]).then(() => qc.invalidateQueries({ queryKey: ['reviewSkipped'] }));
   const status = useMonitorStatus().data;
   const qc = useQueryClient();
   const [axDismissed, setAxDismissed] = useState(() => {
@@ -52,6 +82,9 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
 
   const [editing, setEditing] = useState<{ draft: Draft; anchor: DOMRect | null } | null>(null);
   const [actBlock, setActBlock] = useState<{ session: ActivitySession; anchor: DOMRect } | null>(null);
+  const [evBlock, setEvBlock] = useState<{ event: CalendarEvent; anchor: DOMRect } | null>(null);
+  const closeEv = useCallback(() => setEvBlock(null), []);
+  const [evShown, evClosing] = usePresence(evBlock);
   const closeEditor = useCallback(() => setEditing(null), []);
   const closeAct = useCallback(() => setActBlock(null), []);
   // Popovers stay a moment after closing to play their exit.
@@ -65,7 +98,15 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
 
   // While a new entry is being described, keep its block on the grid.
   const withDraft: TimeEntry[] =
-    editing && !editing.draft.id ? [...entries, { ...editing.draft, id: '__draft' }] : entries;
+    editing && !editing.draft.id ? [...entries, { ...editing.draft, notes: '', id: '__draft' }] : entries;
+
+  /** What Focus knows about a stretch of activity: its project by the rules, and folders/sites worth a new rule. */
+  const suggest = (from: number, to: number) => {
+    const rows = allActivity.filter((a) => a.end > from && a.start < to);
+    const projectId = attribute(rows, rules, from, to).projectId;
+    const p = projectId ? byId.get(projectId) : undefined;
+    return { projectId, billable: p?.billableByDefault ?? false, learn: ruleCandidates(rows, rules, from, to) };
+  };
 
   const setMode = (m: CalendarMode) => {
     setModeState(m);
@@ -117,6 +158,28 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
           )}
         </div>
         <div className="fo-toolbar-actions">
+          {mode !== 'activity' && suggestions.length > 0 && (
+            <span className="fo-suggest-bar">
+              <span>
+                <b>{suggestions.length}</b> {suggestions.length === 1 ? 'suggestion' : 'suggestions'}
+              </span>
+              <LoButton
+                small
+                icon="checkmark"
+                disabled={acceptingAll}
+                onClick={async () => {
+                  setAcceptingAll(true);
+                  try {
+                    for (const b of suggestions) await accept(b);
+                  } finally {
+                    setAcceptingAll(false);
+                  }
+                }}
+              >
+                Accept all
+              </LoButton>
+            </span>
+          )}
           <Segmented
             label="Calendar shows"
             value={mode}
@@ -190,14 +253,50 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
         mode={mode}
         now={now}
         scrollToHour={settings?.dayStartHour ?? 8}
+        events={mode === 'activity' ? [] : unloggedEvents(events, entries, now)}
+        suggestions={mode === 'activity' ? [] : suggestions}
+        onAcceptSuggestion={(b) => void accept(b)}
+        onRejectSuggestion={reject}
+        onOpenSuggestion={(b, anchor) => {
+          setActBlock(null);
+          setEvBlock(null);
+          const sg = suggest(b.start, b.end);
+          const p = b.projectId ? byId.get(b.projectId) : undefined;
+          setEditing({
+            draft: {
+              projectId: b.projectId,
+              description: b.description,
+              start: b.start,
+              end: b.end,
+              billable: p?.billableByDefault ?? false,
+              source: b.kind === 'meeting' ? 'calendar' : 'activity',
+              learn: b.kind === 'meeting' ? (b.event && !b.projectId ? [{ field: 'keyword', pattern: b.event.title, ms: 0 }] : []) : sg.learn,
+            },
+            anchor,
+          });
+        }}
+        rules={rules}
+        onOpenEvent={(event, anchor) => {
+          setEditing(null);
+          setActBlock(null);
+          setEvBlock(evBlock?.event.id === event.id ? null : { event, anchor });
+        }}
         onOpenEntry={(draft, anchor) => {
           if (draft.id === '__draft') return;
           setActBlock(null);
+          setEvBlock(null);
+          // A new block drawn over activity gets the project the activity points to.
+          if (!draft.id && draft.end !== null) {
+            const sg = suggest(draft.start, draft.end);
+            if (sg.projectId) draft = { ...draft, projectId: sg.projectId, billable: sg.billable, learn: sg.learn };
+            else if (sg.learn.length) draft = { ...draft, learn: sg.learn };
+          }
           if (draft.id && editing?.draft.id === draft.id) return setEditing(null);
           setEditing({ draft, anchor });
         }}
         onOpenActivity={(session, anchor) => {
           setEditing(null);
+          setEvBlock(null);
           setActBlock(actBlock?.session.key === session.key ? null : { session, anchor });
         }}
       />
@@ -219,11 +318,65 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
           anchor={actShown.anchor}
           onClose={closeAct}
           closing={actClosing}
-          onLog={(b, description) => {
+          projects={projects}
+          range={(() => {
+            // Only what no entry covers yet: the edges of the session that are already logged are left out.
+            const s = actShown.session;
+            const free = subtract([[s.start, s.end]], entries.map((e): [number, number] => [e.start, e.end ?? now]));
+            return free.length ? { from: free[0][0], to: free[free.length - 1][1] } : { from: s.start, to: s.end };
+          })()}
+          onLog={(b, proposal) => {
             setActBlock(null);
+            const sg = suggest(proposal.from, proposal.to);
+            const p = proposal.projectId ? byId.get(proposal.projectId) : undefined;
             setEditing({
-              draft: { projectId: null, description, start: b.start, end: b.end, billable: false, source: 'activity' },
+              draft: {
+                description: proposal.description,
+                start: proposal.from,
+                end: proposal.to,
+                source: 'activity',
+                projectId: proposal.projectId,
+                billable: p?.billableByDefault ?? false,
+                learn: sg.learn,
+              },
               anchor: actShown.anchor,
+            });
+          }}
+        />
+      )}
+      {evShown && (
+        <EventPopover
+          event={evShown.event}
+          anchor={evShown.anchor}
+          onClose={closeEv}
+          closing={evClosing}
+          autoLog={!!settings?.calendarAutoLog && (evShown.event.attendees >= 2 || /teams|zoom|meet\.google|webex/i.test(`${evShown.event.url} ${evShown.event.location}`))}
+          project={(() => {
+            const id = projectForEvent(evShown.event, rules);
+            return id ? byId.get(id) : undefined;
+          })()}
+          logged={(() => {
+            const ev = evShown.event;
+            const free = subtract([[ev.start, ev.end]], entries.map((e) => [e.start, e.end ?? now] as [number, number]));
+            return spanMs(free) < (ev.end - ev.start) / 2;
+          })()}
+          onLog={() => {
+            const ev = evShown.event;
+            const projectId = projectForEvent(ev, rules);
+            const p = projectId ? byId.get(projectId) : undefined;
+            setEvBlock(null);
+            setEditing({
+              draft: {
+                projectId,
+                description: ev.title,
+                start: ev.start,
+                end: ev.end,
+                billable: p?.billableByDefault ?? false,
+                source: 'calendar',
+                // Remembering the meeting's title ties the next one to the same project.
+                learn: ev.title ? [{ field: 'keyword', pattern: ev.title, ms: ev.end - ev.start }] : [],
+              },
+              anchor: evShown.anchor,
             });
           }}
         />

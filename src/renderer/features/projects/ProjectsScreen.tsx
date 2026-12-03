@@ -5,7 +5,9 @@ import { LoDialog } from '@/renderer/components/LoDialog';
 import { LoField, LoInput } from '@/renderer/components/LoField';
 import { LoSelect } from '@/renderer/components/LoSelect';
 import { ProjectDot } from '@/renderer/components/ProjectDot';
-import { useEntries, useProjectMutations, useProjects, useSettings } from '@/renderer/lib/api';
+import { api, useEntries, useProjectMutations, useProjects, useRules, useSettings } from '@/renderer/lib/api';
+import { ProjectRules, type PendingRule } from './ProjectRules';
+import { useQueryClient } from '@tanstack/react-query';
 import { PROJECT_COLORS } from '@/renderer/lib/colors';
 import { hm, money } from '@/renderer/lib/format';
 import { earned, entryMs } from '@/renderer/lib/stats';
@@ -120,6 +122,11 @@ export function ProjectDialog({ project, usedColors, onClose }: { project: Proje
   const [billable, setBillable] = useState(project?.billableByDefault ?? true);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
+  const allRules = useRules().data;
+  const qc = useQueryClient();
+  const saved = (allRules ?? []).filter((r) => project && r.projectId === project.id);
+  const [pendingRules, setPendingRules] = useState<PendingRule[] | null>(null);
+  const shownRules: PendingRule[] = pendingRules ?? saved;
 
   const rateNum = rate.trim() === '' ? 0 : Number(rate.replace(',', '.'));
   const valid = name.trim().length > 0 && Number.isFinite(rateNum) && rateNum >= 0;
@@ -128,8 +135,13 @@ export function ProjectDialog({ project, usedColors, onClose }: { project: Proje
     if (!valid) return setError(!name.trim() ? 'Give the project a name.' : 'The rate must be a number, like 150.');
     const body = { name, client, color, rate: rateNum, currency, billableByDefault: billable };
     try {
-      if (project) await m.update.mutateAsync({ id: project.id, patch: body });
-      else await m.create.mutateAsync(body);
+      const p = project ? await m.update.mutateAsync({ id: project.id, patch: body }) : await m.create.mutateAsync(body);
+      if (pendingRules) {
+        // Removed ones go, new ones come; a pattern another project had moves here.
+        for (const r of saved) if (!pendingRules.some((x) => x.id === r.id)) await api.rules.remove(r.id);
+        for (const r of pendingRules) if (!r.id) await api.rules.create({ projectId: p.id, field: r.field, pattern: r.pattern, source: 'manual' });
+        void qc.invalidateQueries({ queryKey: ['rules'] });
+      }
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save the project.');
@@ -227,6 +239,7 @@ export function ProjectDialog({ project, usedColors, onClose }: { project: Proje
           <input type="checkbox" checked={billable} onChange={(e) => setBillable(e.target.checked)} />
           <span>New entries are billable</span>
         </label>
+        <ProjectRules rules={shownRules} onChange={setPendingRules} />
         {error && <div className="fo-error">{error}</div>}
         <button type="submit" hidden />
       </form>

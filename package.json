@@ -1,7 +1,7 @@
 {
   "name": "focus",
   "productName": "Focus",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Local time tracker with an activity stream",
   "main": ".vite/build/main.js",
   "private": true,
@@ -12,7 +12,9 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "typecheck": "tsc --noEmit",
-    "icons": "swift scripts/sf-symbols.swift src/renderer/assets/sf chevron.left chevron.right plus stop.fill play.fill checkmark gearshape waveform.path.ecg pencil dollarsign.circle folder square.and.arrow.down trash calendar chart.bar macwindow globe terminal lock exclamationmark.triangle arrow.clockwise chevron.up.chevron.down:8A93A3 checkmark:FFFFFF"
+    "helper": "mkdir -p assets/bin && xcrun swiftc -O -swift-version 5 -target arm64-apple-macos14.0 native/helper/main.swift -o assets/bin/focus-helper -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker native/helper/Info.plist",
+    "test": "node scripts/test.mjs",
+    "icons": "swift scripts/sf-symbols.swift src/renderer/assets/sf chevron.left chevron.right plus stop.fill play.fill checkmark gearshape waveform.path.ecg pencil dollarsign.circle folder square.and.arrow.down trash calendar chart.bar macwindow globe terminal lock exclamationmark.triangle arrow.clockwise chevron.up.chevron.down:8A93A3 checkmark:FFFFFF sparkles checklist video wand.and.stars xmark"
   },
   "license": "MIT",
   "devDependencies": {

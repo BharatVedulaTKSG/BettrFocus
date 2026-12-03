@@ -9,6 +9,8 @@ import type {
   EntryPatch,
   Project,
   ProjectInput,
+  ProjectRule,
+  RuleInput,
   ProjectPatch,
   Range,
   Settings,
@@ -75,6 +77,21 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO settings (key, value)
      SELECT 'onboarded', 'true'
      WHERE EXISTS (SELECT 1 FROM projects) OR EXISTS (SELECT 1 FROM entries) OR EXISTS (SELECT 1 FROM activity);`,
+  // Auto-attribution: rules that tie folders, websites, apps, titles and calendars to a project.
+  // The day review remembers blocks you chose not to log.
+  `CREATE TABLE project_rules (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     field TEXT NOT NULL,
+     pattern TEXT NOT NULL,
+     source TEXT NOT NULL DEFAULT 'manual',
+     created_at INTEGER NOT NULL
+   );
+   CREATE UNIQUE INDEX project_rules_unique ON project_rules(field, pattern COLLATE NOCASE);
+   CREATE TABLE review_skipped (key TEXT PRIMARY KEY, at INTEGER NOT NULL);`,
+  // Notes on entries. Meetings logged automatically remember their event, so a deleted one isn't logged again.
+  `ALTER TABLE entries ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+   CREATE TABLE calendar_logged (event_key TEXT PRIMARY KEY, entry_id TEXT, at INTEGER NOT NULL);`,
 ];
 
 export function initDb() {
@@ -176,6 +193,7 @@ interface EntryRow {
   end: number | null;
   billable: number;
   source: TimeEntry['source'];
+  notes: string;
 }
 const toEntry = (r: EntryRow): TimeEntry => ({
   id: r.id,
@@ -185,6 +203,7 @@ const toEntry = (r: EntryRow): TimeEntry => ({
   end: r.end,
   billable: !!r.billable,
   source: r.source,
+  notes: r.notes ?? '',
 });
 
 function checkTimes(start: number, end: number | null) {
@@ -209,16 +228,16 @@ export const entries = {
     checkTimes(input.start, input.end);
     const id = randomUUID();
     db()
-      .prepare('INSERT INTO entries (id, project_id, description, start, end, billable, source) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, input.projectId, input.description.trim(), input.start, input.end, input.billable ? 1 : 0, input.source);
+      .prepare('INSERT INTO entries (id, project_id, description, start, end, billable, source, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, input.projectId, input.description.trim(), input.start, input.end, input.billable ? 1 : 0, input.source, (input.notes ?? '').trim());
     return entries.get(id);
   },
   update(id: string, patch: EntryPatch): TimeEntry {
     const e = { ...entries.get(id), ...patch };
     checkTimes(e.start, e.end);
     db()
-      .prepare('UPDATE entries SET project_id = ?, description = ?, start = ?, end = ?, billable = ?, source = ? WHERE id = ?')
-      .run(e.projectId, e.description.trim(), e.start, e.end, e.billable ? 1 : 0, e.source, id);
+      .prepare('UPDATE entries SET project_id = ?, description = ?, start = ?, end = ?, billable = ?, source = ?, notes = ? WHERE id = ?')
+      .run(e.projectId, e.description.trim(), e.start, e.end, e.billable ? 1 : 0, e.source, (e.notes ?? '').trim(), id);
     return entries.get(id);
   },
   remove(id: string) {
@@ -243,6 +262,26 @@ export const entries = {
     }
   },
 };
+
+/** macOS dialogs and agents that pop up in front for a moment: not work, never shown. */
+export const SYSTEM_UI = [
+  'UserNotificationCenter',
+  'universalAccessAuthWarn',
+  'CoreServicesUIAgent',
+  'SecurityAgent',
+  'loginwindow',
+  'ScreenSaverEngine',
+  'coreautha',
+  'Control Center',
+  'Notification Center',
+  'SystemUIServer',
+  'talagent',
+  'AirPlayUIAgent',
+  'Software Update',
+  'TCC',
+  'tccd',
+];
+const SYSTEM_UI_SQL = SYSTEM_UI.map((s) => `'${s}'`).join(', ');
 
 // ── Activity ─────────────────────────────────────────────────────────────
 
@@ -272,7 +311,7 @@ const toActivity = (r: ActivityRow): Activity => ({
 export const activity = {
   list({ from, to }: Range): Activity[] {
     return (
-      db().prepare("SELECT * FROM activity WHERE start < ? AND end > ? AND app != 'Focus' ORDER BY start").all(to, from) as ActivityRow[]
+      db().prepare(`SELECT * FROM activity WHERE start < ? AND end > ? AND app != 'Focus' AND app NOT IN (${SYSTEM_UI_SQL}) ORDER BY start`).all(to, from) as ActivityRow[]
     ).map(toActivity);
   },
   insert(a: Omit<Activity, 'id'>): number {
@@ -315,6 +354,12 @@ const DEFAULTS = (): Settings => ({
   codexSessions: true,
   dayStartHour: 8,
   onboarded: false,
+  calendarEnabled: false,
+  calendarIds: [],
+  calendarAutoLog: true,
+  reviewHour: 18,
+  aiDescriptions: true,
+  quickAddShortcut: 'Control+Alt+Space',
 });
 
 export const settings = {
@@ -336,5 +381,62 @@ export const settings = {
       for (const [k, v] of Object.entries(patch)) if (v !== undefined) stmt.run(k, JSON.stringify(v));
     })();
     return settings.get();
+  },
+};
+
+// ── Project rules ────────────────────────────────────────────────────────
+
+interface RuleRow {
+  id: string;
+  project_id: string;
+  field: ProjectRule['field'];
+  pattern: string;
+  source: ProjectRule['source'];
+  created_at: number;
+}
+const toRule = (r: RuleRow): ProjectRule => ({
+  id: r.id,
+  projectId: r.project_id,
+  field: r.field,
+  pattern: r.pattern,
+  source: r.source,
+  createdAt: r.created_at,
+});
+
+const RULE_FIELDS = new Set(['folder', 'host', 'app', 'keyword', 'calendar']);
+
+export const rules = {
+  list(): ProjectRule[] {
+    return (db().prepare('SELECT * FROM project_rules ORDER BY created_at').all() as RuleRow[]).map(toRule);
+  },
+  /** One rule per field and pattern: adding an existing one moves it to the new project. */
+  create(input: RuleInput): ProjectRule {
+    const pattern = input.pattern.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '');
+    if (!pattern) throw new Error('The rule needs something to match');
+    if (!RULE_FIELDS.has(input.field)) throw new Error('Unknown rule type');
+    const id = randomUUID();
+    db()
+      .prepare(
+        `INSERT INTO project_rules (id, project_id, field, pattern, source, created_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(field, pattern COLLATE NOCASE) DO UPDATE SET project_id = excluded.project_id, source = excluded.source`,
+      )
+      .run(id, input.projectId, input.field, pattern, input.source, Date.now());
+    const row = db().prepare('SELECT * FROM project_rules WHERE field = ? AND pattern = ? COLLATE NOCASE').get(input.field, pattern) as RuleRow;
+    return toRule(row);
+  },
+  remove(id: string) {
+    db().prepare('DELETE FROM project_rules WHERE id = ?').run(id);
+  },
+};
+
+// ── Day review ───────────────────────────────────────────────────────────
+
+export const reviewSkipped = {
+  list(): string[] {
+    return (db().prepare('SELECT key FROM review_skipped').all() as { key: string }[]).map((r) => r.key);
+  },
+  add(keys: string[]) {
+    const stmt = db().prepare('INSERT OR IGNORE INTO review_skipped (key, at) VALUES (?, ?)');
+    db().transaction(() => keys.forEach((k) => stmt.run(k, Date.now())))();
   },
 };

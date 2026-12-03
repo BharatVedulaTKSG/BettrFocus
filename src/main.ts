@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, nativeTheme, shell } from 'electron';
 import path from 'node:path';
 import { initDb, settings } from './main/db';
 import { broadcast, registerHandlers } from './main/ipc';
@@ -6,6 +6,11 @@ import { startMonitor, stopMonitor } from './main/monitor';
 import { startClaudeWatcher, stopClaudeWatcher } from './main/claudeSessions';
 import { startCodexWatcher, stopCodexWatcher } from './main/codexSessions';
 import { createTray, destroyTray, refreshTray } from './main/tray';
+import { startHelper, stopHelper } from './main/helper';
+import { watchCalendar } from './main/calendar';
+import { startReviewReminder, stopReviewReminder } from './main/review';
+import { logFinishedMeetings, startMeetingLogger, stopMeetingLogger } from './main/meetings';
+import { mainWindow, setQuickShortcut } from './main/windows';
 
 /** `npm run demo`: sample data in the renderer and a fixed 1440×1100 window, for screenshots. The real database is untouched. */
 const DEMO = process.env.FOCUS_DEMO === '1';
@@ -55,18 +60,31 @@ app.on('ready', () => {
   // A packaged build takes its icon from the bundle; when run from source the Dock would show Electron's.
   if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
   initDb();
+  startHelper();
+  watchCalendar(() => {
+    broadcast('calendar');
+    void logFinishedMeetings(() => broadcast('entries'));
+  });
   registerHandlers(refreshTray);
   createWindow();
   createTray();
   if (settings.get().monitorEnabled) startMonitor(() => broadcast('activity'));
   startClaudeWatcher(() => broadcast('activity'));
   startCodexWatcher(() => broadcast('activity'));
+  startReviewReminder();
+  startMeetingLogger(() => broadcast('entries'));
+  const shortcut = settings.get().quickAddShortcut;
+  if (shortcut && !setQuickShortcut(shortcut)) console.warn(`[quick] shortcut ${shortcut} is taken`);
 });
 
 app.on('will-quit', () => {
   stopMonitor();
   stopClaudeWatcher();
   stopCodexWatcher();
+  stopReviewReminder();
+  stopMeetingLogger();
+  stopHelper();
+  globalShortcut.unregisterAll();
   destroyTray();
 });
 
@@ -76,5 +94,6 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  // The quick-add panel doesn't count: closing the main window and clicking the Dock icon brings it back.
+  if (!mainWindow()) createWindow();
 });

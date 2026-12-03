@@ -1,6 +1,25 @@
 # Changelog
 
-All notable changes to Focus. Downloads are on the [releases page](../../releases).
+All notable changes to Focus. To install, see [Install](README.md#install).
+
+## 0.4.0 — 2026-11-23
+
+### Added
+- **Suggestions on the calendar.** Unlogged time appears as dashed entries where it happened, with a project and a description. ✓ logs, ✗ dismisses, a click edits; Accept all in the toolbar. Duplicates merge, and a stretch next to an entry of the same work extends it. Short chat-only stretches aren't suggested.
+- **Meetings log themselves** when they end, stretched if the call ran over. Each meeting is logged once.
+- **Projects from history:** without a rule, the project you logged before for the same folders, sites and windows.
+- **Proposed entry** in the activity popover: one click to log the unlogged part of a session.
+- **Notes** on every entry, and **merging** two entries of the same work.
+- Entries, meetings and suggestions sit side by side when they overlap.
+- **Calendar.** Meetings from the Calendar app (iCloud, Google, Exchange: anything macOS syncs) appear in the week view behind your entries, with all-day events in the day header. Click a meeting to log it in one step. Pick which calendars show in Settings. Declined invitations are left out. Read only.
+- **Auto-assign rules.** Tie folders (editor workspaces, Claude Code and Codex projects), websites, apps, title keywords and calendars to a project, in the project dialog. Activity takes the project's colour in the calendar, and logging activity or a meeting fills in the project and its billable default.
+- **Rules that learn.** When you log activity to a project, Focus offers to remember its main folder or website ("Always assign folder halcyon-app to Halcyon").
+- **End-of-day reminder** (18:00 by default, adjustable in Settings) when part of the day is unlogged.
+- **Descriptions written on your Mac.** With Apple Intelligence on (macOS 26+), Apple's on-device model names the task from window, file, tab and session titles. Without it, the longest session or window title is used. Nothing leaves the Mac.
+- **Quick add from anywhere.** A global shortcut (⌃⌥Space by default, change it in Settings) opens a small panel: "Fixed login bug 45m @northwind $" logs 45 minutes ending now; "standup 9:30-9:45 yesterday" logs that range; a line without a time starts the timer. Tab completes projects and recent descriptions. Also in the menu bar.
+
+### Changed
+- Activity is sampled by a small native helper (Swift) instead of starting an `osascript` process every five seconds, which uses less battery, and app switches are recorded right away. The old way remains as a fallback.
 
 ## 0.3.4 — 2026-11-16
 

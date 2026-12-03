@@ -1,13 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
-import { isAgentApp, type Activity, type Project, type TimeEntry } from '@/shared/types';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
+import { isAgentApp, type Activity, type CalendarEvent, type Project, type ProjectRule, type TimeEntry } from '@/shared/types';
+import { attribute, type ReviewBlock } from '@/shared/attribution';
+
+/** An unlogged block with its description (model-written when available). */
+export type Suggestion = ReviewBlock & { via: 'ai' | 'heuristic' | 'pending' };
 import { useEntryMutations } from '@/renderer/lib/api';
 import { addDays, DAY, MIN, minutesOfDay, sameDay, startOfDay } from '@/renderer/lib/time';
 import { duration, time } from '@/renderer/lib/format';
 import { appColor, NO_PROJECT } from '@/renderer/lib/colors';
 import { entryMs, unionMs } from '@/renderer/lib/stats';
 import { activitySessions, HOUR_PX, layoutDay, pxPerMin, SNAP_MIN, type ActivitySession } from './layout';
+
+type LaneItem =
+  | { kind: 'entry'; id: string; start: number; end: number | null; entry: TimeEntry }
+  | { kind: 'event'; id: string; start: number; end: number; event: CalendarEvent }
+  | { kind: 'suggestion'; id: string; start: number; end: number; suggestion: Suggestion };
 import { useAppIcons } from '@/renderer/lib/api';
 import { AppIcon } from '@/renderer/components/AppIcon';
+import { Icon } from '@/renderer/components/Icon';
 
 /** mix: entries + a narrow activity strip · time: entries only · activity: activity only, full width and labelled. */
 export type CalendarMode = 'mix' | 'time' | 'activity';
@@ -29,8 +39,15 @@ export function WeekGrid({
   mode,
   now,
   scrollToHour,
+  events = [],
+  rules = [],
   onOpenEntry,
   onOpenActivity,
+  onOpenEvent,
+  suggestions = [],
+  onOpenSuggestion,
+  onAcceptSuggestion,
+  onRejectSuggestion,
 }: {
   weekStart: number;
   entries: TimeEntry[];
@@ -39,8 +56,18 @@ export function WeekGrid({
   mode: CalendarMode;
   now: number;
   scrollToHour: number;
+  /** Meetings from the Mac's calendar, drawn behind the entries. */
+  events?: CalendarEvent[];
+  /** Colour activity by the project the rules give it. */
+  rules?: ProjectRule[];
   onOpenEntry: (d: Draft, anchor: DOMRect | null) => void;
   onOpenActivity: (s: ActivitySession, anchor: DOMRect) => void;
+  onOpenEvent?: (e: CalendarEvent, anchor: DOMRect) => void;
+  /** Unlogged time, drawn as dotted boxes to approve or dismiss where they happened. */
+  suggestions?: Suggestion[];
+  onOpenSuggestion?: (b: Suggestion, anchor: DOMRect) => void;
+  onAcceptSuggestion?: (b: Suggestion) => void;
+  onRejectSuggestion?: (b: Suggestion) => void;
 }) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const byId = new Map(projects.map((p) => [p.id, p]));
@@ -196,6 +223,8 @@ export function WeekGrid({
   });
 
   const hours = Array.from({ length: 24 }, (_, h) => h);
+  // A meeting already offered as a suggestion is drawn once, as the suggestion.
+  const suggestedEvents = new Set(suggestions.flatMap((b) => (b.event ? [b.event.id] : [])));
   const showActivity = mode !== 'time';
   const full = mode === 'activity';
   const icons = useAppIcons(full ? [...new Set(activity.map((a) => a.app))] : []);
@@ -216,6 +245,22 @@ export function WeekGrid({
               <span className="fo-dayhead-total" title={full ? 'Active on the computer' : 'Tracked'}>
                 {full ? (active ? duration(active) : '') : total ? duration(total) : ''}
               </span>
+              {!full &&
+                events
+                  .filter((ev) => ev.allDay && ev.start < d + DAY && ev.end > d)
+                  .slice(0, 2)
+                  .map((ev) => (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      className="fo-allday"
+                      style={{ ['--c' as string]: ev.color }}
+                      title={`${ev.title} · ${ev.calendarTitle}`}
+                      onClick={(e) => onOpenEvent?.(ev, e.currentTarget.getBoundingClientRect())}
+                    >
+                      {ev.title}
+                    </button>
+                  ))}
             </div>
           );
         })}
@@ -241,17 +286,50 @@ export function WeekGrid({
           </div>
 
           {days.map((day, di) => {
-            const segs = layoutDay(shown, day, now);
+            // Entries, meetings and suggestions share the column: anything at the same time sits side by side.
+            const lane: LaneItem[] = [
+              ...shown.map((e): LaneItem => ({ kind: 'entry', id: e.id, start: e.start, end: e.end, entry: e })),
+              ...events
+                .filter((ev) => !ev.allDay && !suggestedEvents.has(ev.id))
+                .map((ev): LaneItem => ({ kind: 'event', id: `ev:${ev.id}`, start: ev.start, end: ev.end, event: ev })),
+              ...suggestions.map((b): LaneItem => ({ kind: 'suggestion', id: `sg:${b.key}`, start: b.start, end: b.end, suggestion: b })),
+            ];
+            const segs = layoutDay(lane, day, now);
             const sessions = showActivity ? activitySessions(activity, day) : [];
             const today = sameDay(day, now);
             return (
               <div key={day} className="fo-day" data-day-col={di} data-today={today}>
                 {!full && (
                 <div className="fo-lane fo-lane--entries" onPointerDown={(e) => onLaneDown(e, di)}>
-                  {segs.map((s) => {
+                  {segs.map((g) => {
+                    const box = {
+                      top: minutesOfDay(g.start) * pxPerMin + 1,
+                      left: `calc(${(g.col / g.cols) * 100}% + 2px)`,
+                      width: `calc(${100 / g.cols}% - 4px)`,
+                    };
+                    if (g.item.kind === 'event') {
+                      const height = Math.max(16, ((g.end - g.start) / MIN) * pxPerMin - 3);
+                      return <EventTile key={`${g.item.id}-${day}`} event={g.item.event} style={{ ...box, height }} height={height} now={now} onOpen={onOpenEvent} />;
+                    }
+                    if (g.item.kind === 'suggestion') {
+                      const b = g.item.suggestion;
+                      const height = Math.max(14, ((g.end - g.start) / MIN) * pxPerMin - 3);
+                      return (
+                        <SuggestionTile
+                          key={`${g.item.id}-${day}`}
+                          block={b}
+                          style={{ ...box, height }}
+                          height={height}
+                          project={b.projectId ? byId.get(b.projectId) : undefined}
+                          onOpen={onOpenSuggestion}
+                          onAccept={onAcceptSuggestion}
+                          onReject={onRejectSuggestion}
+                        />
+                      );
+                    }
+                    const s = { ...g, entry: g.item.entry };
                     const p = s.entry.projectId ? byId.get(s.entry.projectId) : undefined;
                     const color = p?.color ?? NO_PROJECT;
-                    const top = minutesOfDay(s.start) * pxPerMin + 1;
                     const height = Math.max(14, ((s.end - s.start) / MIN) * pxPerMin - 3);
                     const live = s.entry.end === null;
                     // Lifted (shadow) only once it really moves, so a plain click doesn't flash a shadow.
@@ -264,17 +342,15 @@ export function WeekGrid({
                         data-dragging={!!dragging}
                         data-short={height < 34}
                         style={{
-                          top,
+                          ...box,
                           height,
-                          left: `calc(${(s.col / s.cols) * 100}% + 2px)`,
-                          width: `calc(${100 / s.cols}% - 4px)`,
                           ['--c' as string]: color,
                           borderTopLeftRadius: s.clippedTop ? 3 : undefined,
                           borderTopRightRadius: s.clippedTop ? 3 : undefined,
                           borderBottomLeftRadius: s.clippedBottom ? 3 : undefined,
                           borderBottomRightRadius: s.clippedBottom ? 3 : undefined,
                         }}
-                        title={`${s.entry.description || 'No description'}${p ? ` · ${p.name}` : ''}\n${time(s.entry.start)} – ${live ? 'now' : time(s.entry.end!)}`}
+                        title={`${s.entry.description || 'No description'}${p ? ` · ${p.name}` : ''}\n${time(s.entry.start)} – ${live ? 'now' : time(s.entry.end!)}${s.entry.notes ? `\n\n${s.entry.notes}` : ''}`}
                         onPointerDown={(e) => onEntryDown(e, s.entry, di, false)}
                       >
                         <span className="fo-entry-title">{s.entry.description || p?.name || 'No description'}</span>
@@ -286,6 +362,7 @@ export function WeekGrid({
                         )}
                         {height >= 76 && <span className="fo-entry-len">{duration((s.entry.end ?? now) - s.entry.start)}</span>}
                         {s.entry.billable && <span className="fo-entry-bill" aria-label="Billable">$</span>}
+                        {s.entry.notes && height >= 34 && <span className="fo-entry-note" aria-label="Has notes" />}
                         {!live && !s.clippedBottom && (
                           <span className="fo-entry-resize" onPointerDown={(e) => onEntryDown(e, s.entry, di, true)} aria-hidden="true" />
                         )}
@@ -308,9 +385,10 @@ export function WeekGrid({
 
                 {showActivity && (
                   <div className="fo-lane fo-lane--activity" aria-label="Activity">
-                    {sessions.map((s) => (
-                      <SessionTile key={s.key} session={s} onOpen={onOpenActivity} full={full} icons={icons} />
-                    ))}
+                    {sessions.map((s) => {
+                      const p = rules.length ? attribute(activity.filter((a) => a.end > s.start && a.start < s.end), rules, s.start, s.end).projectId : null;
+                      return <SessionTile key={s.key} session={s} onOpen={onOpenActivity} full={full} icons={icons} project={p ? byId.get(p) : undefined} />;
+                    })}
                   </div>
                 )}
 
@@ -330,18 +408,21 @@ function SessionTile({
   onOpen,
   full,
   icons,
+  project,
 }: {
   session: ActivitySession;
   onOpen: (s: ActivitySession, r: DOMRect) => void;
   full: boolean;
   icons: Record<string, string | null>;
+  /** The project the rules give this stretch: the strip takes its colour. */
+  project?: Project;
 }) {
   const top = minutesOfDay(session.start) * pxPerMin + 1;
   const height = Math.max(6, ((session.end - session.start) / MIN) * pxPerMin - 2);
   // Agent sessions run alongside whatever app is in front, so they name the tile only when nothing else ran.
   const lead = session.apps.find((a) => !isAgentApp(a.name)) ?? session.apps[0];
   const others = session.apps.filter((a) => a !== lead);
-  const color = appColor(lead?.name ?? '');
+  const color = project?.color ?? appColor(lead?.name ?? '');
   const len = duration(session.activeMs);
   const names = session.apps.slice(0, 3).map((a) => a.name).join(', ');
   // Rows of app chips that fit under the pill and the number.
@@ -353,7 +434,8 @@ function SessionTile({
       data-full={full}
       data-size={height < 26 ? 's' : height < 52 ? 'm' : 'l'}
       style={{ top, height, ['--c' as string]: color }}
-      title={`${time(session.start)} – ${time(session.end)} · ${len} active\n${names}${session.apps.length > 3 ? ` +${session.apps.length - 3}` : ''}`}
+      data-project={!!project}
+      title={`${time(session.start)} – ${time(session.end)} · ${len} active${project ? ` · ${project.name}` : ''}\n${names}${session.apps.length > 3 ? ` +${session.apps.length - 3}` : ''}`}
       onClick={(e) => onOpen(session, e.currentTarget.getBoundingClientRect())}
     >
       {full && height >= 18 && (
@@ -380,5 +462,127 @@ function SessionTile({
         </>
       )}
     </button>
+  );
+}
+
+/** A meeting from the calendar not logged yet: an entry-shaped tile in the calendar's colour, with an edge mark. */
+function EventTile({
+  event: ev,
+  style,
+  height,
+  now,
+  onOpen,
+}: {
+  event: CalendarEvent;
+  style: CSSProperties;
+  height: number;
+  now: number;
+  onOpen?: (e: CalendarEvent, r: DOMRect) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="fo-entry fo-entry--event"
+      data-short={height < 34}
+      data-upcoming={ev.start > now}
+      style={{ ...style, ['--c' as string]: ev.color }}
+      title={`${ev.title}\n${time(ev.start)} – ${time(ev.end)} · ${ev.calendarTitle}${ev.attendees > 1 ? ` · ${ev.attendees} people` : ''}`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => onOpen?.(ev, e.currentTarget.getBoundingClientRect())}
+    >
+      <span className="fo-entry-title">
+        <Icon name="video" size={12} className="fo-entry-glyph" />
+        {ev.title || 'Untitled event'}
+      </span>
+      {height >= 52 && (
+        <span className="fo-entry-meta">
+          {time(ev.start)} – {time(ev.end)}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/**
+ * Unlogged time where it happened, in the shape of the entry it would become: dashed until approved.
+ * ✓ logs it as shown, ✗ dismisses it, a click opens it to edit first.
+ */
+function SuggestionTile({
+  block: b,
+  style,
+  height,
+  project,
+  onOpen,
+  onAccept,
+  onReject,
+}: {
+  block: Suggestion;
+  style: CSSProperties;
+  height: number;
+  project?: Project;
+  onOpen?: (b: Suggestion, r: DOMRect) => void;
+  onAccept?: (b: Suggestion) => void;
+  onReject?: (b: Suggestion) => void;
+}) {
+  const color = project?.color ?? NO_PROJECT;
+  const label = b.description || (b.kind === 'meeting' ? 'Meeting' : 'Activity');
+  const meta = b.extendsEntryId ? 'Extends entry' : b.merged > 1 ? `${b.merged} stretches joined` : b.kind === 'meeting' ? b.event?.calendarTitle ?? 'Meeting' : 'Suggested';
+  return (
+    <div
+      className="fo-entry fo-entry--suggest"
+      role="group"
+      aria-label={`Suggested entry: ${label}`}
+      data-short={height < 34}
+      data-kind={b.kind}
+      style={{ ...style, ['--c' as string]: color }}
+      title={`Suggested: ${label}${project ? ` · ${project.name}` : ''}\n${time(b.start)} – ${time(b.end)} · ${duration(b.activeMs)}${b.kind === 'activity' ? ' active' : ''}${b.extendsEntryId ? '\nApproving stretches the entry next to it.' : b.merged > 1 ? `\n${b.merged} stretches of the same work, joined.` : ''}`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => onOpen?.(b, e.currentTarget.getBoundingClientRect())}
+    >
+      <span className="fo-entry-title" data-pending={b.via === 'pending'}>
+        {b.kind === 'meeting' ? <Icon name="video" size={12} className="fo-entry-glyph" /> : b.via === 'ai' ? <Icon name="sparkles" size={12} className="fo-entry-glyph" /> : null}
+        {label}
+      </span>
+      {height >= 52 && (
+        <span className="fo-entry-pillwrap">
+          <span className="fo-entry-pill" data-empty={!project}>
+            {project ? project.name : 'No project'}
+          </span>
+        </span>
+      )}
+      {height >= 76 && (
+        <span className="fo-entry-meta">
+          {duration(b.activeMs)} · {meta}
+        </span>
+      )}
+      <span className="fo-suggest-actions">
+        <button
+          type="button"
+          className="fo-suggest-btn"
+          data-kind="accept"
+          aria-label={b.extendsEntryId ? `Extend the entry with ${label}` : `Log ${label}`}
+          title={b.extendsEntryId ? 'Extend the entry' : 'Log it'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onAccept?.(b);
+          }}
+        >
+          <Icon name="checkmark" size={12} />
+        </button>
+        <button
+          type="button"
+          className="fo-suggest-btn"
+          data-kind="reject"
+          aria-label={`Dismiss ${label}`}
+          title="Dismiss"
+          onClick={(e) => {
+            e.stopPropagation();
+            onReject?.(b);
+          }}
+        >
+          <Icon name="xmark" size={12} />
+        </button>
+      </span>
+    </div>
   );
 }

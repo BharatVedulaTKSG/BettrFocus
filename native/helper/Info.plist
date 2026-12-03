@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>app.focus.helper</string>
+  <key>CFBundleName</key>
+  <string>Focus Helper</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Focus shows your meetings next to your time entries and lets you log them in one click.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Focus reads the address and title of the browser tab in front.</string>
+</dict>
+</plist>

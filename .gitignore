@@ -94,3 +94,6 @@ out/
 
 # Local Claude Code config
 .claude/
+
+# Built by `npm run helper` (native/helper)
+assets/bin/

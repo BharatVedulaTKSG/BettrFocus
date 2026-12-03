@@ -1,7 +1,8 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Reshaped } from 'reshaped';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { queryClient, useLiveData, useSettings } from './lib/api';
+import { api, queryClient, useLiveData, useSettings } from './lib/api';
+import { QuickAdd } from './features/quick/QuickAdd';
 import { Welcome } from './app/Welcome';
 import { DataErrorBanner, ScreenBoundary } from './components/ErrorStates';
 import { Sidebar, type Section } from './app/Sidebar';
@@ -15,6 +16,7 @@ import { ProjectReportScreen } from './features/projects/ProjectReportScreen';
 const DRAG = { WebkitAppRegion: 'drag' } as CSSProperties;
 
 const KEYS: Record<string, Section> = { '1': 'calendar', '2': 'activity', '3': 'reports', '4': 'projects', ',': 'settings' };
+const SECTIONS = new Set<string>(['calendar', 'activity', 'reports', 'projects', 'settings']);
 
 function Shell() {
   useLiveData();
@@ -36,7 +38,13 @@ function Shell() {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // The day-review notification and the menu bar open a screen directly.
+    const off = api.onNavigate((s) => SECTIONS.has(s) && setSection(s as Section));
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      off();
+    };
   }, []);
 
   // First launch: the welcome comes before anything is recorded or shown.
@@ -68,6 +76,21 @@ export default function App() {
     <Reshaped theme="slate" defaultColorMode="light">
       <QueryClientProvider client={queryClient}>
         <Shell />
+      </QueryClientProvider>
+    </Reshaped>
+  );
+}
+
+function QuickShell() {
+  useLiveData();
+  return <QuickAdd />;
+}
+
+export function QuickRoot() {
+  return (
+    <Reshaped theme="slate" defaultColorMode="light">
+      <QueryClientProvider client={queryClient}>
+        <QuickShell />
       </QueryClientProvider>
     </Reshaped>
   );

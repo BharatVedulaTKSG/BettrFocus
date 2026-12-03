@@ -1,5 +1,6 @@
 import type { FocusApi, ChangeScope } from '@/shared/ipc';
-import type { Activity, Project, Settings, TimeEntry } from '@/shared/types';
+import type { Activity, CalendarEvent, CalendarInfo, Project, ProjectRule, Settings, TimeEntry } from '@/shared/types';
+import { attribute, heuristicDescription } from '@/shared/attribution';
 import { addDays, atMinutes, startOfDay, startOfWeek } from './time';
 
 /**
@@ -23,7 +24,46 @@ export function createDemoApi(): FocusApi {
   ];
   const entries: TimeEntry[] = [];
   const activity: Activity[] = [];
-  let settings: Settings = { currency: 'USD', monitorEnabled: true, idleMinutes: 3, browserTabs: true, claudeSessions: true, codexSessions: true, dayStartHour: 8, onboarded: true };
+  let settings: Settings = { currency: 'USD', monitorEnabled: true, idleMinutes: 3, browserTabs: true, claudeSessions: true, codexSessions: true, dayStartHour: 8, onboarded: true, calendarEnabled: true, calendarIds: [], calendarAutoLog: true, reviewHour: 18, aiDescriptions: true, quickAddShortcut: 'Control+Alt+Space' };
+  const rules: ProjectRule[] = (
+    [
+      ['p1', 'keyword', 'Northwind'],
+      ['p2', 'folder', 'halcyon-app'],
+      ['p2', 'keyword', 'Halcyon'],
+      ['p3', 'folder', 'atlas-docs'],
+      ['p3', 'keyword', 'Atlas'],
+      ['p4', 'keyword', 'Orbit'],
+      ['p5', 'host', 'dashboard.stripe.com'],
+    ] as const
+  ).map(([projectId, field, pattern], i) => ({ id: `r${i}`, projectId, field, pattern, source: 'manual' as const, createdAt: i }));
+  const skipped = new Set<string>();
+  const calendars: CalendarInfo[] = [
+    { id: 'c-work', title: 'Work', color: '#3b7ddd', source: 'iCloud' },
+    { id: 'c-clients', title: 'Clients', color: '#d9488a', source: 'Google' },
+  ];
+  /** Recurring meetings: weekday (0 = Monday), start minute, length, title, calendar. */
+  const MEETINGS: [number[], number, number, string, string][] = [
+    [[0, 1, 2, 3, 4], 9 * 60 + 30, 15, 'Studio standup', 'c-work'],
+    [[1, 2, 3, 4], 9 * 60 + 30, 30, 'Design sync', 'c-clients'],
+    [[1], 14 * 60, 60, 'Northwind weekly review', 'c-clients'],
+    [[3], 11 * 60, 30, 'Halcyon planning', 'c-clients'],
+    [[4], 16 * 60, 45, 'Orbit deck walkthrough', 'c-clients'],
+  ];
+  function demoEvents(from: number, to: number): CalendarEvent[] {
+    const out: CalendarEvent[] = [];
+    for (let day = startOfDay(from); day < to; day = addDays(day, 1)) {
+      const dow = (new Date(day).getDay() + 6) % 7;
+      for (const [days, m, len, title, cal] of MEETINGS) {
+        if (!days.includes(dow)) continue;
+        if (settings.calendarIds.length && !settings.calendarIds.includes(cal)) continue;
+        const c = calendars.find((x) => x.id === cal)!;
+        const start = atMinutes(day, m);
+        if (start + len * 60_000 <= from || start >= to) continue;
+        out.push({ id: `${title}@${start}`, title, start, end: start + len * 60_000, allDay: false, calendarId: c.id, calendarTitle: c.title, color: c.color, location: '', url: 'https://meet.example/abc', attendees: 4 });
+      }
+    }
+    return out;
+  }
 
   // What each project's work looks like: tasks, the apps (and windows) they happen in, and Claude Code sessions.
   type Win = [app: string, detail: string, context: string, url: string];
@@ -149,7 +189,9 @@ export function createDemoApi(): FocusApi {
       const end = atMinutes(day, Math.min(m + len, 18 * 60 + 30));
       if (start >= now) break;
       const running = end > now;
-      entries.push({ id: uid(), projectId, description: task.label, start, end: running ? null : end, billable: p.billableByDefault, source: running ? 'timer' : 'calendar' });
+      // Today's second block stays unlogged: the day review has something to offer.
+      if (!(isToday && step === 2))
+        entries.push({ id: uid(), projectId, description: task.label, start, end: running ? null : end, billable: p.billableByDefault, source: running ? 'timer' : 'calendar', notes: '' });
       fill(start, end, task.apps);
       if (task.claude) {
         const cs = start + Math.floor(rnd() * 15) * M;
@@ -172,10 +214,11 @@ export function createDemoApi(): FocusApi {
     projects.length = 0;
     entries.length = 0;
     activity.length = 0;
-    settings = { ...settings, onboarded: false };
+    rules.length = 0;
+    settings = { ...settings, onboarded: false, calendarEnabled: false };
   }
 
-  const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
+  const clone = <T,>(x: T): T => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
   const ok = <T,>(x: T) => Promise.resolve(clone(x));
 
   return {
@@ -204,7 +247,7 @@ export function createDemoApi(): FocusApi {
       list: ({ from, to }) => ok(entries.filter((e) => e.start < to && (e.end ?? Date.now()) > from).sort((a, b) => a.start - b.start)),
       create: (i) => {
         if (i.end !== null && i.end <= i.start) return Promise.reject(new Error('End must be after start'));
-        const e = { ...i, id: uid() };
+        const e: TimeEntry = { ...i, notes: i.notes ?? '', id: uid() };
         entries.push(e);
         emit('entries');
         return ok(e);
@@ -227,7 +270,7 @@ export function createDemoApi(): FocusApi {
     timer: {
       start: (i) => {
         entries.forEach((e) => e.end === null && (e.end = Date.now()));
-        const e: TimeEntry = { ...i, id: uid(), start: Date.now(), end: null, source: 'timer' };
+        const e: TimeEntry = { ...i, id: uid(), start: Date.now(), end: null, source: 'timer', notes: '' };
         entries.push(e);
         emit('entries');
         return ok(e);
@@ -272,6 +315,60 @@ export function createDemoApi(): FocusApi {
         return ok(settings);
       },
     },
+    rules: {
+      list: () => ok(rules),
+      create: (i) => {
+        const existing = rules.find((r) => r.field === i.field && r.pattern.toLowerCase() === i.pattern.trim().toLowerCase());
+        if (existing) Object.assign(existing, { projectId: i.projectId, source: i.source });
+        const r = existing ?? { ...i, pattern: i.pattern.trim(), id: uid(), createdAt: Date.now() };
+        if (!existing) rules.push(r);
+        emit('rules');
+        return ok(r);
+      },
+      remove: (id) => {
+        rules.splice(rules.findIndex((r) => r.id === id), 1);
+        emit('rules');
+        return ok(undefined);
+      },
+    },
+    calendar: {
+      status: () => ok(settings.calendarEnabled ? 'granted' : 'notDetermined'),
+      request: () => {
+        settings = { ...settings, calendarEnabled: true };
+        emit('calendar');
+        return ok('granted');
+      },
+      list: () => ok(calendars),
+      events: ({ from, to }) => ok(settings.calendarEnabled ? demoEvents(from, to) : []),
+    },
+    ai: {
+      status: () => ok({ available: false, reason: 'Preview: descriptions come from window titles.' }),
+      describe: ({ from, to }) => {
+        const rows = activity.filter((a) => a.start < to && a.end > from);
+        const ev = demoEvents(from, to).find((e) => Math.min(e.end, to) - Math.max(e.start, from) >= (to - from) / 2);
+        return ok({ text: heuristicDescription(rows, from, to, ev), via: 'heuristic' as const });
+      },
+      suggest: ({ from, to }) => {
+        const rows = activity.filter((a) => a.start < to && a.end > from);
+        const ev = demoEvents(from, to).find((e) => Math.min(e.end, to) - Math.max(e.start, from) >= (to - from) / 2);
+        const projectId = attribute(rows, rules, from, to).projectId;
+        return ok({ text: heuristicDescription(rows, from, to, ev), via: 'heuristic' as const, projectId, projectFrom: projectId ? ('rule' as const) : null });
+      },
+    },
+    review: {
+      skipped: () => ok([...skipped]),
+      skip: (keys) => {
+        keys.forEach((k) => skipped.add(k));
+        emit('review');
+        return ok(undefined);
+      },
+    },
+    quick: {
+      hide: () => ok(undefined),
+      openMain: () => ok(undefined),
+      onShow: () => () => undefined,
+    },
+    onNavigate: () => () => undefined,
     onChanged: (cb) => {
       listeners.add(cb);
       return () => listeners.delete(cb);

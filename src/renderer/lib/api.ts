@@ -1,7 +1,7 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { FocusApi, TimerStartInput } from '@/shared/ipc';
-import type { EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, Settings } from '@/shared/types';
+import type { EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, RuleInput, Settings } from '@/shared/types';
 import { createDemoApi } from './demoApi';
 
 export const isNative = !!window.focusApp;
@@ -20,6 +20,8 @@ export function useLiveData() {
       api.onChanged((scope) => {
         void qc.invalidateQueries({ queryKey: [scope] });
         if (scope === 'entries') void qc.invalidateQueries({ queryKey: ['running'] });
+        // Rules and skips change what the review offers; entries do too (handled by the 'entries' key in its query).
+        if (scope === 'rules' || scope === 'review') void qc.invalidateQueries({ queryKey: ['reviewSkipped'] });
       }),
     [qc],
   );
@@ -31,6 +33,23 @@ export const useActivity = (r: Range, enabled = true) =>
   useQuery({ queryKey: ['activity', r.from, r.to], queryFn: () => api.activity.list(r), enabled, refetchInterval: 30_000 });
 export const useRunning = () => useQuery({ queryKey: ['running'], queryFn: api.entries.running });
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings.get });
+export const useRules = () => useQuery({ queryKey: ['rules'], queryFn: api.rules.list });
+export const useCalendarStatus = () => useQuery({ queryKey: ['calendar', 'status'], queryFn: api.calendar.status });
+export const useCalendars = (enabled = true) => useQuery({ queryKey: ['calendar', 'list'], queryFn: api.calendar.list, enabled });
+/** Meetings in a range; empty when the calendar is off. Refreshed when EventKit reports a change. */
+export const useEvents = (r: Range, enabled = true) =>
+  useQuery({ queryKey: ['calendar', 'events', r.from, r.to], queryFn: () => api.calendar.events(r), enabled, refetchInterval: 5 * 60_000 });
+export const useAiStatus = () => useQuery({ queryKey: ['ai'], queryFn: api.ai.status, staleTime: 60_000 });
+export const useReviewSkipped = () => useQuery({ queryKey: ['reviewSkipped'], queryFn: api.review.skipped });
+
+export function useRuleMutations() {
+  const inv = useInvalidate();
+  return {
+    create: useMutation({ mutationFn: (i: RuleInput) => api.rules.create(i), onSuccess: () => inv('rules') }),
+    remove: useMutation({ mutationFn: (id: string) => api.rules.remove(id), onSuccess: () => inv('rules') }),
+  };
+}
+
 export const useMonitorStatus = () => useQuery({ queryKey: ['monitor'], queryFn: api.monitor.status, refetchInterval: 10_000 });
 
 function useInvalidate() {
@@ -62,7 +81,7 @@ export function useProjectMutations() {
 
 export function useSaveSettings() {
   const inv = useInvalidate();
-  return useMutation({ mutationFn: (p: Partial<Settings>) => api.settings.save(p), onSuccess: () => inv('settings', 'monitor', 'activity') });
+  return useMutation({ mutationFn: (p: Partial<Settings>) => api.settings.save(p), onSuccess: () => inv('settings', 'monitor', 'activity', 'calendar') });
 }
 
 /** Icons for a set of app names. Cached for the session: icons don't change while the app runs. */
