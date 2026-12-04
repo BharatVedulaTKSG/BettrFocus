@@ -1,10 +1,11 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import { Channels, type ChangeScope, type TimerStartInput } from '../shared/ipc';
-import type { EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, RuleInput, Settings } from '../shared/types';
+import type { Activity, EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, RuleInput, Settings } from '../shared/types';
 import { activity, entries, projects, reviewSkipped, rules, settings } from './db';
 import { calendarEvents, calendarList, calendarStatus, requestCalendar } from './calendar';
 import { aiStatus, describeRange, suggestRange } from './describe';
 import { hideQuick, setQuickShortcut, showMain } from './windows';
+import { activityChanged, suggestionsChanged, suggestionsFor } from './suggestions';
 import { monitorStatus, requestAccessibility, startMonitor, stopMonitor } from './monitor';
 import { claudeLastScan, scanClaude } from './claudeSessions';
 import { scanCodex } from './codexSessions';
@@ -14,7 +15,14 @@ export function broadcast(scope: ChangeScope) {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send(Channels.changed, scope);
 }
 
+/** The monitor's rows, sent as they are: the renderer merges them instead of reloading the week. */
+export function broadcastActivity(rows: Activity[]) {
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send(Channels.activityDelta, rows);
+  activityChanged(rows);
+}
+
 export function startTimer(input: TimerStartInput) {
+  suggestionsChanged();
   const now = Date.now();
   entries.stopAll(now);
   const e = entries.create({ ...input, start: now, end: null, source: 'timer' });
@@ -23,6 +31,7 @@ export function startTimer(input: TimerStartInput) {
 }
 
 export function stopTimer() {
+  suggestionsChanged();
   const e = entries.stopAll(Date.now());
   broadcast('entries');
   return e;
@@ -40,16 +49,19 @@ export function registerHandlers(onTimerChange: () => void) {
   h(Channels.entryList, (r: Range) => entries.list(r));
   h(Channels.entryCreate, (i: EntryInput) => {
     const e = entries.create(i);
+    suggestionsChanged();
     if (e.end === null) onTimerChange();
     return e;
   });
   h(Channels.entryUpdate, (id: string, p: EntryPatch) => {
     const e = entries.update(id, p);
+    suggestionsChanged();
     onTimerChange();
     return e;
   });
   h(Channels.entryDelete, (id: string) => {
     entries.remove(id);
+    suggestionsChanged();
     onTimerChange();
   });
   h(Channels.entryRunning, () => entries.running());
@@ -74,11 +86,13 @@ export function registerHandlers(onTimerChange: () => void) {
   h(Channels.ruleCreate, (i: RuleInput) => {
     const r = rules.create(i);
     broadcast('rules');
+    suggestionsChanged();
     return r;
   });
   h(Channels.ruleRemove, (id: string) => {
     rules.remove(id);
     broadcast('rules');
+    suggestionsChanged();
   });
 
   h(Channels.calendarStatus, () => calendarStatus());
@@ -98,9 +112,11 @@ export function registerHandlers(onTimerChange: () => void) {
   h(Channels.aiSuggest, (r: Range) => suggestRange(r));
 
   h(Channels.reviewSkipped, () => reviewSkipped.list());
+  h(Channels.suggestionsList, (r: Range) => suggestionsFor(r));
   h(Channels.reviewSkip, (keys: string[]) => {
     reviewSkipped.add(keys);
     broadcast('review');
+    suggestionsChanged();
   });
 
   h(Channels.quickHide, () => hideQuick());
@@ -117,7 +133,7 @@ export function registerHandlers(onTimerChange: () => void) {
       throw new Error('That shortcut is taken by another app or isn’t valid. Try another.');
     const next = settings.save(p);
     if (before.monitorEnabled !== next.monitorEnabled) {
-      if (next.monitorEnabled) startMonitor(() => broadcast('activity'));
+      if (next.monitorEnabled) startMonitor(broadcastActivity);
       else stopMonitor();
     }
     if ((!before.claudeSessions || !before.onboarded) && next.claudeSessions && next.onboarded) void scanClaude().then((c) => c && broadcast('activity'));

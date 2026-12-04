@@ -263,6 +263,9 @@ export interface ReviewBlock {
   extendsEntryId: string | null;
 }
 
+/** A block as the calendar shows it: with where its description came from (`pending`: the model is on it). */
+export type Suggestion = ReviewBlock & { via: 'ai' | 'heuristic' | 'pending' };
+
 /** Same work, by description and project. */
 const sameWork = (a: { description: string; projectId: string | null }, b: { description: string; projectId: string | null }) =>
   a.description.trim().toLowerCase() === b.description.trim().toLowerCase() && a.projectId === b.projectId;

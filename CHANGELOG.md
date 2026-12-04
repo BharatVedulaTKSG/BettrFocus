@@ -2,7 +2,18 @@
 
 All notable changes to Focus. To install, see [Install](README.md#install).
 
-## 0.4.0 — 2026-11-23
+## 0.5.0 — 2026-12-03
+
+### Changed: doing less work
+- **Event-driven capture.** The native helper reports the frontmost window only when it changes (app switches, focused-window and title changes through Accessibility notifications, a 30-second safety check), instead of being asked every five seconds.
+- **Batched writes.** The running activity row is extended in memory and written once a minute or when it ends, not on every sample. Settings are cached instead of read from the database each time.
+- **Changes pushed, not refetched.** New and changed activity rows are sent to the window and merged in place; the week is no longer reloaded on every app switch or every 30 seconds.
+- **Suggestions computed once.** Unlogged blocks are worked out per day in the background and cached until that day's data changes, instead of recomputed for the whole week every minute.
+- **Agent logs on change.** Claude Code and Codex logs are read when the files change (file-system events), at most once a minute while they change and not at all while they don't, instead of scanned every minute.
+- **Descriptions written once.** Each finished block is described once, in the background, with a structured on-device model call; the description is stored by the set of windows it came from, so it survives restarts.
+- **Database upkeep.** Identical back-to-back activity rows are merged daily (nothing is lost). New indexes for history lookups. Optional: clear window titles older than 90 days to a year (Settings → Data; off by default).
+
+
 
 ### Added
 - **Suggestions on the calendar.** Unlogged time appears as dashed entries where it happened, with a project and a description. ✓ logs, ✗ dismisses, a click edits; Accept all in the toolbar. Duplicates merge, and a stretch next to an entry of the same work extends it. Short chat-only stretches aren't suggested.

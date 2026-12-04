@@ -139,6 +139,24 @@ export function SettingsScreen() {
         <div className="lo-card fo-settings">
           <div className="fo-setting">
             <span className="fo-setting-text">
+              <span className="lo-title">Keep window titles</span>
+              <span className="lo-meta">
+                {s.titleRetentionDays
+                  ? `Titles and addresses older than ${s.titleRetentionDays} days are cleared each day. Apps, folders, sites and times stay, and so do reports. Cleared titles can't be brought back.`
+                  : 'Activity keeps every window title and address. A limit keeps the database small and private; apps, folders, sites and times always stay.'}
+              </span>
+            </span>
+            <div className="fo-setting-ctl">
+              <LoSelect value={String(s.titleRetentionDays)} onChange={(e) => save.mutate({ titleRetentionDays: Number(e.target.value) })} aria-label="Keep window titles">
+                <option value="0">Forever</option>
+                <option value="365">1 year</option>
+                <option value="180">180 days</option>
+                <option value="90">90 days</option>
+              </LoSelect>
+            </div>
+          </div>
+          <div className="fo-setting">
+            <span className="fo-setting-text">
               <span className="lo-title">Delete activity history</span>
               <span className="lo-meta">
                 {confirmClear

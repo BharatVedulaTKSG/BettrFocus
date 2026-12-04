@@ -81,6 +81,8 @@ export interface Settings {
   reviewHour: number;
   /** Write entry descriptions with the on-device model (Apple Intelligence) when it is available. */
   aiDescriptions: boolean;
+  /** Window titles and addresses older than this many days are cleared (app, folder/site and time stay). 0: keep forever. */
+  titleRetentionDays: number;
   /** Electron accelerator for the quick-add window. Empty: no shortcut. */
   quickAddShortcut: string;
 }
@@ -163,6 +165,8 @@ export interface MonitorStatus {
   idle: boolean;
   current: { app: string; detail: string; since: number } | null;
   claudeLastScan: number | null;
+  /** Work done since launch, for measuring efficiency: samples received, database writes, rows pushed to windows. */
+  stats?: { since: number; samples: number; writes: number; pushes: number };
   /** Available only inside the Mac app. */
   native: boolean;
 }

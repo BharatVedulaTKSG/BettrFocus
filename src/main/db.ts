@@ -92,6 +92,10 @@ const MIGRATIONS: string[] = [
   // Notes on entries. Meetings logged automatically remember their event, so a deleted one isn't logged again.
   `ALTER TABLE entries ADD COLUMN notes TEXT NOT NULL DEFAULT '';
    CREATE TABLE calendar_logged (event_key TEXT PRIMARY KEY, entry_id TEXT, at INTEGER NOT NULL);`,
+  // Descriptions are written once per set of windows and kept; history lookups by app and folder/site get an index.
+  `CREATE TABLE descriptions (digest TEXT PRIMARY KEY, text TEXT NOT NULL, via TEXT NOT NULL, at INTEGER NOT NULL);
+   CREATE INDEX activity_app_context ON activity(app, context, start);
+   CREATE INDEX entries_end ON entries(end);`,
 ];
 
 export function initDb() {
@@ -360,10 +364,15 @@ const DEFAULTS = (): Settings => ({
   reviewHour: 18,
   aiDescriptions: true,
   quickAddShortcut: 'Control+Alt+Space',
+  titleRetentionDays: 0,
 });
+
+/** Settings are read on every activity event: kept in memory, refreshed on save. */
+let settingsCache: Settings | null = null;
 
 export const settings = {
   get(): Settings {
+    if (settingsCache) return { ...settingsCache, calendarIds: [...settingsCache.calendarIds] };
     const rows = db().prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
     const out = DEFAULTS() as unknown as Record<string, unknown>;
     for (const r of rows) {
@@ -373,13 +382,15 @@ export const settings = {
         /* ignore a corrupt value; the default stands */
       }
     }
-    return out as unknown as Settings;
+    settingsCache = out as unknown as Settings;
+    return { ...settingsCache, calendarIds: [...settingsCache.calendarIds] };
   },
   save(patch: Partial<Settings>): Settings {
     const stmt = db().prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     db().transaction(() => {
       for (const [k, v] of Object.entries(patch)) if (v !== undefined) stmt.run(k, JSON.stringify(v));
     })();
+    settingsCache = null;
     return settings.get();
   },
 };
@@ -438,5 +449,17 @@ export const reviewSkipped = {
   add(keys: string[]) {
     const stmt = db().prepare('INSERT OR IGNORE INTO review_skipped (key, at) VALUES (?, ?)');
     db().transaction(() => keys.forEach((k) => stmt.run(k, Date.now())))();
+  },
+};
+
+// ── Stored descriptions ──────────────────────────────────────────────────
+
+/** A description per set of windows: the same work is never described twice, across restarts too. */
+export const descriptions = {
+  get(digest: string): { text: string; via: 'ai' | 'heuristic' } | null {
+    return (db().prepare('SELECT text, via FROM descriptions WHERE digest = ?').get(digest) as { text: string; via: 'ai' | 'heuristic' } | undefined) ?? null;
+  },
+  set(digest: string, text: string, via: 'ai' | 'heuristic') {
+    db().prepare('INSERT INTO descriptions (digest, text, via, at) VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET text = excluded.text, via = excluded.via, at = excluded.at').run(digest, text, via, Date.now());
   },
 };

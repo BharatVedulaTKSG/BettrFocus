@@ -1,6 +1,6 @@
 import type { FocusApi, ChangeScope } from '@/shared/ipc';
 import type { Activity, CalendarEvent, CalendarInfo, Project, ProjectRule, Settings, TimeEntry } from '@/shared/types';
-import { attribute, heuristicDescription } from '@/shared/attribution';
+import { attribute, heuristicDescription, unloggedBlocks } from '@/shared/attribution';
 import { addDays, atMinutes, startOfDay, startOfWeek } from './time';
 
 /**
@@ -24,7 +24,7 @@ export function createDemoApi(): FocusApi {
   ];
   const entries: TimeEntry[] = [];
   const activity: Activity[] = [];
-  let settings: Settings = { currency: 'USD', monitorEnabled: true, idleMinutes: 3, browserTabs: true, claudeSessions: true, codexSessions: true, dayStartHour: 8, onboarded: true, calendarEnabled: true, calendarIds: [], calendarAutoLog: true, reviewHour: 18, aiDescriptions: true, quickAddShortcut: 'Control+Alt+Space' };
+  let settings: Settings = { currency: 'USD', monitorEnabled: true, idleMinutes: 3, browserTabs: true, claudeSessions: true, codexSessions: true, dayStartHour: 8, onboarded: true, calendarEnabled: true, calendarIds: [], calendarAutoLog: true, reviewHour: 18, aiDescriptions: true, quickAddShortcut: 'Control+Alt+Space', titleRetentionDays: 0 };
   const rules: ProjectRule[] = (
     [
       ['p1', 'keyword', 'Northwind'],
@@ -355,6 +355,18 @@ export function createDemoApi(): FocusApi {
         return ok({ text: heuristicDescription(rows, from, to, ev), via: 'heuristic' as const, projectId, projectFrom: projectId ? ('rule' as const) : null });
       },
     },
+    suggestions: {
+      list: ({ from, to }) => {
+        const now = Date.now();
+        const out = [];
+        for (let day = startOfDay(from); day < to && day <= now; day = addDays(day, 1)) {
+          const end = Math.min(addDays(day, 1), now);
+          const blocks = unloggedBlocks({ activity: activity.filter((a) => a.start < end && a.end > day), entries: entries.filter((e) => e.start < end && (e.end ?? now) > day), events: settings.calendarEnabled ? demoEvents(day, end) : [], rules, from: day, to: end, now });
+          out.push(...blocks.filter((b) => !skipped.has(b.key)).map((b) => ({ ...b, via: 'heuristic' as const })));
+        }
+        return ok(out);
+      },
+    },
     review: {
       skipped: () => ok([...skipped]),
       skip: (keys) => {
@@ -369,6 +381,7 @@ export function createDemoApi(): FocusApi {
       onShow: () => () => undefined,
     },
     onNavigate: () => () => undefined,
+    onActivity: () => () => undefined,
     onChanged: (cb) => {
       listeners.add(cb);
       return () => listeners.delete(cb);

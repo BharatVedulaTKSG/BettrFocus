@@ -72,8 +72,10 @@ export async function describeRange({ from, to }: Range): Promise<DescribeResult
 
   const prompt = `Log:\n${digest.map((d) => `- ${d.app}: ${d.detail.slice(0, 120)}`).join('\n')}\nAnswer:`;
   try {
-    const r = await helperCall<{ text: string }>('ai.respond', { instructions: INSTRUCTIONS, prompt }, 30_000);
-    const text = tidy(r.text);
+    // A typed answer (guided generation) when the helper has it; the free-text call otherwise.
+    const text = await helperCall<{ description: string }>('ai.entry', { instructions: INSTRUCTIONS, prompt }, 30_000)
+      .then((r) => tidy(r.description))
+      .catch(() => helperCall<{ text: string }>('ai.respond', { instructions: INSTRUCTIONS, prompt }, 30_000).then((r) => tidy(r.text)));
     const value: DescribeResult = text ? { text, via: 'ai' } : fallback;
     cache.set(key, { at: Date.now(), value });
     return value;

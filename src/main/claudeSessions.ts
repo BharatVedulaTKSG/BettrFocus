@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { watchDir } from './watchDir';
 import { activity, db, settings } from './db';
 
 /**
@@ -14,7 +15,6 @@ const GAP_MS = 10 * 60_000;
 /** A run's end gets this much after its last message, the reading/thinking time after a reply. */
 const TAIL_MS = 60_000;
 const BACKFILL_DAYS = 90;
-const SCAN_MS = 60_000;
 
 interface SessionState {
   /** Started by a program, not typed by you: every turn came from the SDK. Never recorded. */
@@ -27,7 +27,6 @@ interface SessionState {
 
 let lastScan: number | null = null;
 let scanning = false;
-let timer: NodeJS.Timeout | undefined;
 
 export const claudeLastScan = () => lastScan;
 
@@ -217,15 +216,21 @@ export async function scanClaude(): Promise<boolean> {
   return changed;
 }
 
+let unwatch: (() => void) | undefined;
+
+/** Scans when the logs change (file-system events), not on a timer. */
 export function startClaudeWatcher(changed: () => void) {
-  const run = () =>
-    void scanClaude()
-      .then((c) => c && changed())
-      .catch((e) => console.error('[claude] scan failed', e));
-  run();
-  timer = setInterval(run, SCAN_MS);
+  unwatch?.();
+  unwatch = watchDir(ROOT, () =>
+    scanClaude()
+      .then((c) => {
+        if (c) changed();
+      })
+      .catch((e) => console.error('[claude] scan failed', e)),
+  );
 }
 
 export function stopClaudeWatcher() {
-  if (timer) clearInterval(timer);
+  unwatch?.();
+  unwatch = undefined;
 }

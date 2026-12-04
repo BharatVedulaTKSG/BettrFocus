@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { Channels, type ChangeScope, type FocusApi } from './shared/ipc';
+import type { Activity } from './shared/types';
 
 const call =
   <A extends unknown[], R>(ch: string) =>
@@ -55,6 +56,9 @@ const api: FocusApi = {
     describe: call(Channels.aiDescribe),
     suggest: call(Channels.aiSuggest),
   },
+  suggestions: {
+    list: call(Channels.suggestionsList),
+  },
   review: {
     skipped: call(Channels.reviewSkipped),
     skip: call(Channels.reviewSkip),
@@ -67,6 +71,11 @@ const api: FocusApi = {
       ipcRenderer.on(Channels.quickShow, l);
       return () => ipcRenderer.removeListener(Channels.quickShow, l);
     },
+  },
+  onActivity: (cb) => {
+    const l = (_e: unknown, rows: Activity[]) => cb(rows);
+    ipcRenderer.on(Channels.activityDelta, l);
+    return () => ipcRenderer.removeListener(Channels.activityDelta, l);
   },
   onNavigate: (cb) => {
     const l = (_e: unknown, section: string) => cb(section);

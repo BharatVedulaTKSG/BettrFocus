@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { watchDir } from './watchDir';
 import { AGENT_APPS } from '../shared/types';
 import { activity, db, settings } from './db';
 
@@ -17,7 +18,6 @@ const INDEX = path.join(HOME, 'session_index.jsonl');
 const GAP_MS = 10 * 60_000;
 const TAIL_MS = 60_000;
 const BACKFILL_DAYS = 90;
-const SCAN_MS = 60_000;
 const APP = AGENT_APPS.codex;
 
 /** Lines that mean Codex or you did something (UI settings changes and bookkeeping lines don't). */
@@ -33,7 +33,6 @@ interface SessionState {
 }
 
 let scanning = false;
-let timer: NodeJS.Timeout | undefined;
 
 const key = (id: string) => `codex:${id}`;
 
@@ -245,15 +244,21 @@ export async function scanCodex(): Promise<boolean> {
   return changed;
 }
 
+let unwatch: (() => void) | undefined;
+
+/** Scans when the logs change (file-system events), not on a timer. */
 export function startCodexWatcher(changed: () => void) {
-  const run = () =>
-    void scanCodex()
-      .then((c) => c && changed())
-      .catch((e) => console.error('[codex] scan failed', e));
-  run();
-  timer = setInterval(run, SCAN_MS);
+  unwatch?.();
+  unwatch = watchDir(ROOT, () =>
+    scanCodex()
+      .then((c) => {
+        if (c) changed();
+      })
+      .catch((e) => console.error('[codex] scan failed', e)),
+  );
 }
 
 export function stopCodexWatcher() {
-  if (timer) clearInterval(timer);
+  unwatch?.();
+  unwatch = undefined;
 }

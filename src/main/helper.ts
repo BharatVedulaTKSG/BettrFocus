@@ -10,7 +10,7 @@ import { app } from 'electron';
  */
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
-type Listener = (event: string) => void;
+type Listener = (event: string, data?: unknown) => void;
 
 let proc: ChildProcessWithoutNullStreams | null = null;
 let nextId = 1;
@@ -69,7 +69,7 @@ export function stopHelper() {
 }
 
 function onLine(line: string) {
-  let msg: { id?: number; result?: unknown; error?: string; event?: string };
+  let msg: { id?: number; result?: unknown; error?: string; event?: string; data?: unknown };
   try {
     msg = JSON.parse(line);
   } catch {
@@ -77,7 +77,7 @@ function onLine(line: string) {
   }
   if (msg.event) {
     if (msg.event === 'ready') restarts = 0;
-    listeners.forEach((l) => l(msg.event!));
+    listeners.forEach((l) => l(msg.event!, msg.data));
     return;
   }
   const p = msg.id !== undefined ? pending.get(msg.id) : undefined;

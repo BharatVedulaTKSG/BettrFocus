@@ -1,3 +1,4 @@
+import type { Suggestion } from './attribution';
 import type {
   Activity,
   AiStatus,
@@ -50,17 +51,20 @@ export const Channels = {
   aiSuggest: 'ai:suggest',
   reviewSkipped: 'review:skipped',
   reviewSkip: 'review:skip',
+  suggestionsList: 'suggestions:list',
   quickHide: 'quick:hide',
   quickOpenMain: 'quick:open-main',
   /** main → renderer: entries / activity changed outside the renderer (tray, monitor). */
   changed: 'data:changed',
+  /** main → renderer: activity rows added or changed (the monitor), to merge in place of a refetch. */
+  activityDelta: 'activity:delta',
   /** main → renderer: open a screen (a notification or the menu bar asked for it). */
   navigate: 'app:navigate',
   /** main → quick-add window: it was just shown; reset and focus. */
   quickShow: 'quick:show',
 } as const;
 
-export type ChangeScope = 'entries' | 'activity' | 'projects' | 'rules' | 'calendar' | 'review';
+export type ChangeScope = 'entries' | 'activity' | 'projects' | 'rules' | 'calendar' | 'review' | 'suggestions';
 
 export interface TimerStartInput {
   projectId: string | null;
@@ -121,6 +125,10 @@ export interface FocusApi {
     /** Description and project for a stretch of time: rules first, then what you logged before during the same work. */
     suggest: (range: Range) => Promise<SuggestResult>;
   };
+  suggestions: {
+    /** Unlogged blocks to approve, computed and cached in the main process, described in the background. */
+    list: (range: Range) => Promise<Suggestion[]>;
+  };
   review: {
     skipped: () => Promise<string[]>;
     skip: (keys: string[]) => Promise<void>;
@@ -132,4 +140,6 @@ export interface FocusApi {
   };
   onChanged: (cb: (scope: ChangeScope) => void) => () => void;
   onNavigate: (cb: (section: string) => void) => () => void;
+  /** New or changed activity rows, pushed as they happen. */
+  onActivity: (cb: (rows: Activity[]) => void) => () => void;
 }

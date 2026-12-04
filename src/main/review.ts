@@ -1,7 +1,6 @@
 import { Notification } from 'electron';
-import { unloggedBlocks } from '../shared/attribution';
-import { activity, entries, reviewSkipped, rules, settings } from './db';
-import { calendarEvents } from './calendar';
+import { settings } from './db';
+import { unloggedToday } from './suggestions';
 import { showMain } from './windows';
 
 /**
@@ -17,22 +16,6 @@ let timer: NodeJS.Timeout | undefined;
 let notifiedDay = '';
 
 const dayKey = (t: number) => new Date(t).toDateString();
-
-export async function unloggedToday(now = Date.now()) {
-  const from = new Date(now).setHours(0, 0, 0, 0);
-  const range = { from, to: now };
-  const skipped = new Set(reviewSkipped.list());
-  const blocks = unloggedBlocks({
-    activity: activity.list(range),
-    entries: entries.list(range),
-    events: await calendarEvents(range),
-    rules: rules.list(),
-    from,
-    to: now,
-    now,
-  }).filter((b) => !skipped.has(b.key));
-  return { count: blocks.length, ms: blocks.reduce((s, b) => s + b.activeMs, 0) };
-}
 
 const fmt = (ms: number) => {
   const m = Math.round(ms / 60_000);

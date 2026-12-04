@@ -1,7 +1,7 @@
 import { app, BrowserWindow, globalShortcut, nativeTheme, shell } from 'electron';
 import path from 'node:path';
 import { initDb, settings } from './main/db';
-import { broadcast, registerHandlers } from './main/ipc';
+import { broadcast, broadcastActivity, registerHandlers } from './main/ipc';
 import { startMonitor, stopMonitor } from './main/monitor';
 import { startClaudeWatcher, stopClaudeWatcher } from './main/claudeSessions';
 import { startCodexWatcher, stopCodexWatcher } from './main/codexSessions';
@@ -11,6 +11,8 @@ import { watchCalendar } from './main/calendar';
 import { startReviewReminder, stopReviewReminder } from './main/review';
 import { logFinishedMeetings, startMeetingLogger, stopMeetingLogger } from './main/meetings';
 import { mainWindow, setQuickShortcut } from './main/windows';
+import { suggestionsChanged, watchSuggestions } from './main/suggestions';
+import { startMaintenance, stopMaintenance } from './main/maintenance';
 
 /** `npm run demo`: sample data in the renderer and a fixed 1440×1100 window, for screenshots. The real database is untouched. */
 const DEMO = process.env.FOCUS_DEMO === '1';
@@ -61,18 +63,30 @@ app.on('ready', () => {
   if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
   initDb();
   startHelper();
+  watchSuggestions(() => broadcast('suggestions'));
+  // Anything that changes what's unlogged: the calendar, meetings logged by themselves, agent sessions found.
+  const entriesChanged = () => {
+    broadcast('entries');
+    suggestionsChanged();
+  };
+  const agentActivity = () => {
+    broadcast('activity');
+    suggestionsChanged();
+  };
   watchCalendar(() => {
     broadcast('calendar');
-    void logFinishedMeetings(() => broadcast('entries'));
+    suggestionsChanged();
+    void logFinishedMeetings(entriesChanged);
   });
   registerHandlers(refreshTray);
   createWindow();
   createTray();
-  if (settings.get().monitorEnabled) startMonitor(() => broadcast('activity'));
-  startClaudeWatcher(() => broadcast('activity'));
-  startCodexWatcher(() => broadcast('activity'));
+  if (settings.get().monitorEnabled) startMonitor(broadcastActivity);
+  startClaudeWatcher(agentActivity);
+  startCodexWatcher(agentActivity);
   startReviewReminder();
-  startMeetingLogger(() => broadcast('entries'));
+  startMeetingLogger(entriesChanged);
+  startMaintenance();
   const shortcut = settings.get().quickAddShortcut;
   if (shortcut && !setQuickShortcut(shortcut)) console.warn(`[quick] shortcut ${shortcut} is taken`);
 });
@@ -83,6 +97,7 @@ app.on('will-quit', () => {
   stopCodexWatcher();
   stopReviewReminder();
   stopMeetingLogger();
+  stopMaintenance();
   stopHelper();
   globalShortcut.unregisterAll();
   destroyTray();

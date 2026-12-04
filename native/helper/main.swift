@@ -7,6 +7,8 @@
 //
 // Methods
 //   sample {tabs}                 frontmost app, its focused window title (Accessibility), the browser tab (Automation)
+//   watch {tabs}                  from now on, emit {"event":"sample","data":…} whenever the frontmost app, its window
+//                                 or its title changes (Accessibility notifications), plus a slow safety check
 //   calendar.status               "granted" | "denied" | "notDetermined"
 //   calendar.request              asks for full Calendar access; returns the new status
 //   calendar.list                 [{id, title, color, source}]
@@ -112,6 +114,94 @@ func sample(tabs: Bool) -> [String: Any] {
   return out
 }
 
+// MARK: - Watching (event-driven capture)
+
+// Instead of being asked every few seconds, the helper listens: app switches (NSWorkspace), focused-window and title
+// changes (AXObserver on the frontmost app and its window). A browser's window title follows its tab, so tab switches
+// arrive as title changes. Each event is debounced, sampled, and emitted only when the result differs.
+
+var watching = false
+var watchTabs = true
+var lastEmitted = ""
+var pendingSample: DispatchWorkItem?
+var axObserver: AXObserver?
+var observedWindow: AXUIElement?
+let safetyInterval: TimeInterval = 30
+
+func scheduleSample(after delay: TimeInterval = 0.25) {
+  guard watching else { return }
+  pendingSample?.cancel()
+  let work = DispatchWorkItem { emitSampleIfChanged() }
+  pendingSample = work
+  DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+}
+
+func emitSampleIfChanged(force: Bool = false) {
+  let s = sample(tabs: watchTabs)
+  guard let data = try? JSONSerialization.data(withJSONObject: s, options: [.sortedKeys]),
+    let key = String(data: data, encoding: .utf8)
+  else { return }
+  if !force && key == lastEmitted { return }
+  lastEmitted = key
+  emit(["event": "sample", "data": s])
+}
+
+private let axCallback: AXObserverCallback = { _, element, notification, _ in
+  if (notification as String) == kAXFocusedWindowChangedNotification || (notification as String) == kAXMainWindowChangedNotification {
+    observeFocusedWindow()
+  }
+  scheduleSample()
+}
+
+/** Title changes are reported per window, so the focused window gets its own registration. */
+func observeFocusedWindow() {
+  guard let obs = axObserver, let app = NSWorkspace.shared.frontmostApplication else { return }
+  if let old = observedWindow { AXObserverRemoveNotification(obs, old, kAXTitleChangedNotification as CFString) }
+  observedWindow = nil
+  let el = AXUIElementCreateApplication(app.processIdentifier)
+  if let w = axElement(el, kAXFocusedWindowAttribute) ?? axElement(el, kAXMainWindowAttribute) {
+    if AXObserverAddNotification(obs, w, kAXTitleChangedNotification as CFString, nil) == .success { observedWindow = w }
+  }
+}
+
+func observeFrontmostApp() {
+  if let obs = axObserver {
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
+  }
+  axObserver = nil
+  observedWindow = nil
+  guard watching, AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return }
+  var obs: AXObserver?
+  guard AXObserverCreate(app.processIdentifier, axCallback, &obs) == .success, let obs else { return }
+  let el = AXUIElementCreateApplication(app.processIdentifier)
+  for n in [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification, kAXTitleChangedNotification] {
+    AXObserverAddNotification(obs, el, n as CFString, nil)
+  }
+  CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
+  axObserver = obs
+  observeFocusedWindow()
+}
+
+var safetyTimer: Timer?
+
+func startWatching(tabs: Bool) {
+  watchTabs = tabs
+  watching = true
+  observeFrontmostApp()
+  safetyTimer?.invalidate()
+  // A slow check for what no notification reports (an address change that keeps the title, a missed event).
+  safetyTimer = Timer.scheduledTimer(withTimeInterval: safetyInterval, repeats: true) { _ in emitSampleIfChanged() }
+  emitSampleIfChanged(force: true)
+}
+
+func stopWatching() {
+  watching = false
+  safetyTimer?.invalidate()
+  safetyTimer = nil
+  pendingSample?.cancel()
+  observeFrontmostApp()
+}
+
 // MARK: - Calendar
 
 var store = EKEventStore()
@@ -190,6 +280,35 @@ func aiStatus() -> [String: Any] {
   return ["available": false, "reason": "Needs macOS 26 or later with Apple Intelligence."]
 }
 
+#if canImport(FoundationModels)
+/// The model's answer as a typed value: no echoed logs, no stray quotes, nothing to clean up.
+@available(macOS 26.0, *)
+@Generable
+struct EntryGuess {
+  @Guide(description: "The task, 3 to 8 words, starting with a past-tense verb, sentence case, no trailing period")
+  var description: String
+}
+#endif
+
+/// One structured call: {description}. Falls back to an error the caller handles.
+func aiEntry(_ id: Any, instructions: String, prompt: String) {
+  #if canImport(FoundationModels)
+  if #available(macOS 26.0, *) {
+    Task {
+      do {
+        let session = LanguageModelSession(instructions: instructions)
+        let r = try await session.respond(to: prompt, generating: EntryGuess.self)
+        reply(id, ["description": r.content.description])
+      } catch {
+        fail(id, "\(error)")
+      }
+    }
+    return
+  }
+  #endif
+  fail(id, "unavailable")
+}
+
 func aiRespond(_ id: Any, instructions: String, prompt: String) {
   #if canImport(FoundationModels)
   if #available(macOS 26.0, *) {
@@ -221,6 +340,16 @@ func handle(_ line: String) {
     reply(id, "pong")
   case "sample":
     reply(id, sample(tabs: p["tabs"] as? Bool ?? true))
+  case "watch":
+    startWatching(tabs: p["tabs"] as? Bool ?? true)
+    reply(id, true)
+  case "unwatch":
+    stopWatching()
+    reply(id, true)
+  case "resample":
+    // After a pause (idle, lock): report the current window even if it hasn't changed.
+    emitSampleIfChanged(force: true)
+    reply(id, true)
   case "calendar.status":
     reply(id, calendarStatus())
   case "calendar.request":
@@ -240,6 +369,8 @@ func handle(_ line: String) {
     reply(id, calendarEvents(from: from, to: to, ids: p["ids"] as? [String] ?? []))
   case "ai.status":
     reply(id, aiStatus())
+  case "ai.entry":
+    aiEntry(id, instructions: p["instructions"] as? String ?? "", prompt: p["prompt"] as? String ?? "")
   case "ai.respond":
     aiRespond(id, instructions: p["instructions"] as? String ?? "", prompt: p["prompt"] as? String ?? "")
   default:
@@ -254,7 +385,13 @@ app.setActivationPolicy(.prohibited)
 
 NSWorkspace.shared.notificationCenter.addObserver(
   forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-) { _ in emit(["event": "activated"]) }
+) { _ in
+  emit(["event": "activated"])
+  if watching {
+    observeFrontmostApp()
+    scheduleSample(after: 0.15)
+  }
+}
 
 NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { _ in
   emit(["event": "calendarChanged"])

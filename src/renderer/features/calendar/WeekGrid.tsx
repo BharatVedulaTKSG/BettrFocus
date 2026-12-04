@@ -1,9 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
 import { isAgentApp, type Activity, type CalendarEvent, type Project, type ProjectRule, type TimeEntry } from '@/shared/types';
-import { attribute, type ReviewBlock } from '@/shared/attribution';
-
-/** An unlogged block with its description (model-written when available). */
-export type Suggestion = ReviewBlock & { via: 'ai' | 'heuristic' | 'pending' };
+import { attribute, type Suggestion } from '@/shared/attribution';
+export type { Suggestion };
 import { useEntryMutations } from '@/renderer/lib/api';
 import { addDays, DAY, MIN, minutesOfDay, sameDay, startOfDay } from '@/renderer/lib/time';
 import { duration, time } from '@/renderer/lib/format';

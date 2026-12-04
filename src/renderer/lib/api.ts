@@ -1,7 +1,9 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { FocusApi, TimerStartInput } from '@/shared/ipc';
-import type { EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, RuleInput, Settings } from '@/shared/types';
+import type { Activity, EntryInput, EntryPatch, ProjectInput, ProjectPatch, Range, RuleInput, Settings } from '@/shared/types';
+
+import { mergeActivity } from './merge';
 import { createDemoApi } from './demoApi';
 
 export const isNative = !!window.focusApp;
@@ -15,6 +17,20 @@ export const queryClient = new QueryClient({
 /** Keeps every screen current when the tray, the monitor or the Claude reader change data behind the renderer. */
 export function useLiveData() {
   const qc = useQueryClient();
+  // Activity arrives as rows: merged into every cached range it touches, no refetch.
+  useEffect(
+    () =>
+      api.onActivity((rows) => {
+        for (const q of qc.getQueryCache().findAll({ queryKey: ['activity'] })) {
+          const [, from, to] = q.queryKey as [string, number, number];
+          const list = q.state.data as Activity[] | undefined;
+          if (!list) continue;
+          const next = mergeActivity(list, rows, from, to);
+          if (next !== list) qc.setQueryData(q.queryKey, next);
+        }
+      }),
+    [qc],
+  );
   useEffect(
     () =>
       api.onChanged((scope) => {
@@ -30,7 +46,8 @@ export function useLiveData() {
 export const useProjects = () => useQuery({ queryKey: ['projects'], queryFn: api.projects.list });
 export const useEntries = (r: Range) => useQuery({ queryKey: ['entries', r.from, r.to], queryFn: () => api.entries.list(r) });
 export const useActivity = (r: Range, enabled = true) =>
-  useQuery({ queryKey: ['activity', r.from, r.to], queryFn: () => api.activity.list(r), enabled, refetchInterval: 30_000 });
+  // No polling: the monitor pushes its rows (useLiveData), and Claude/Codex scans invalidate when they find something.
+  useQuery({ queryKey: ['activity', r.from, r.to], queryFn: () => api.activity.list(r), enabled, staleTime: Infinity });
 export const useRunning = () => useQuery({ queryKey: ['running'], queryFn: api.entries.running });
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings.get });
 export const useRules = () => useQuery({ queryKey: ['rules'], queryFn: api.rules.list });
@@ -45,8 +62,8 @@ export const useReviewSkipped = () => useQuery({ queryKey: ['reviewSkipped'], qu
 export function useRuleMutations() {
   const inv = useInvalidate();
   return {
-    create: useMutation({ mutationFn: (i: RuleInput) => api.rules.create(i), onSuccess: () => inv('rules') }),
-    remove: useMutation({ mutationFn: (id: string) => api.rules.remove(id), onSuccess: () => inv('rules') }),
+    create: useMutation({ mutationFn: (i: RuleInput) => api.rules.create(i), onSuccess: () => inv('rules', 'suggestions') }),
+    remove: useMutation({ mutationFn: (id: string) => api.rules.remove(id), onSuccess: () => inv('rules', 'suggestions') }),
   };
 }
 
@@ -59,7 +76,7 @@ function useInvalidate() {
 
 export function useEntryMutations() {
   const inv = useInvalidate();
-  const done = () => inv('entries', 'running');
+  const done = () => inv('entries', 'running', 'suggestions');
   return {
     create: useMutation({ mutationFn: (i: EntryInput) => api.entries.create(i), onSuccess: done }),
     update: useMutation({ mutationFn: ({ id, patch }: { id: string; patch: EntryPatch }) => api.entries.update(id, patch), onSuccess: done }),

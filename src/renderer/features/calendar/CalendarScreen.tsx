@@ -47,7 +47,7 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
   const allActivity = useActivity(range).data ?? [];
   const rules = useRules().data ?? [];
   const events = useEvents(range, !!settings?.calendarEnabled).data ?? [];
-  const suggestions = useSuggestions(range, now);
+  const suggestions = useSuggestions(range);
   const m = useEntryMutations();
   const [acceptingAll, setAcceptingAll] = useState(false);
 
@@ -68,7 +68,7 @@ export function CalendarScreen({ onNewProject }: { onNewProject: () => void }) {
       source: b.kind === 'meeting' ? 'calendar' : 'activity',
     });
   }
-  const reject = (b: Suggestion) => void api.review.skip([b.key]).then(() => qc.invalidateQueries({ queryKey: ['reviewSkipped'] }));
+  const reject = (b: Suggestion) => void api.review.skip([b.key]).then(() => qc.invalidateQueries({ queryKey: ['suggestions'] }));
   const status = useMonitorStatus().data;
   const qc = useQueryClient();
   const [axDismissed, setAxDismissed] = useState(() => {
