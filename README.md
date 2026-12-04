@@ -73,8 +73,8 @@ Suggestions are pure functions over your data (`src/shared/attribution.ts`): uni
 There's no signed download for this fork yet: build it (about two minutes). Requires an Apple Silicon Mac, Node 22+ and the Xcode Command Line Tools (for the Swift helper).
 
 ```bash
-git clone https://github.com/BharatVedulaTKSG/focus-app.git
-cd focus-app
+git clone https://github.com/BharatVedulaTKSG/BettrFocus.git
+cd BettrFocus
 npm install
 npm run make
 ```
